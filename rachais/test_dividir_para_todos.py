@@ -271,3 +271,31 @@ class IncluirRevisaoTests(IncluirBase):
         self.assertContains(response, 'Marque pelo menos uma despesa.')
         self.assertNotContains(response, f'name="expenses" value="{self.mercado.id}" checked')
         self.assertContains(response, f'name="expenses" value="{self.mercado.id}" aria-label')
+
+
+class IncluirComQuemSaiuTests(IncluirBase):
+    """Despesa com alguém que já saiu do grupo não é redividida em lote."""
+
+    def setUp(self):
+        super().setUp()
+        self.caio_p = Participant.objects.create(group=self.group, user=self._user('caio', 'Caio'))
+        self.pizza = self._add_expense('Pizza', '90,00', self.dono_p, {
+            'split_select': '1',
+            'split_include': [self.dono_p.id, self.ana_p.id, self.caio_p.id],
+        })
+        self.caio_p.left_at = timezone.now()
+        self.caio_p.save(update_fields=['left_at'])
+
+    def test_aparece_bloqueada_com_o_motivo(self):
+        response = self.client.get(self._url(self.bia_p))
+
+        self.assertNotIn(self.pizza.id, [e.id for e in response.context['eligible']])
+        self.assertIn(self.pizza.id, [e.id for e in response.context['blocked']])
+        self.assertContains(response, 'Caio já saiu do grupo. Edite a despesa para incluir.')
+
+    def test_post_nao_mexe_na_parte_de_quem_saiu(self):
+        antes = self._shares(self.pizza)
+        response = self.client.post(self._url(), {'pessoa': self.bia_p.id, 'expenses': [self.pizza.id]})
+
+        self.assertContains(response, 'Marque pelo menos uma despesa.')
+        self.assertEqual(self._shares(self.pizza), antes)

@@ -87,7 +87,7 @@
             <li class="include-row is-off">
               <div class="row-main">
                 <p class="row-title">{{ e.description }}</p>
-                <p class="row-meta">{{ e.created_at|date:"d/m/Y" }} · Dividida por {% if e.split_method == 'UNEQUAL_PERCENTAGE' %}porcentagem{% else %}valores{% endif %}. Edite a despesa para incluir.</p>
+                <p class="row-meta">{{ e.created_at|date:"d/m/Y" }} · {{ e.block_reason }} Edite a despesa para incluir.</p>
               </div>
               <a class="icon-btn" href="{% url 'rachais:edit_expense' group.id e.id %}" aria-label="Editar {{ e.description }}">{% icon "edit" 18 %}</a>
             </li>

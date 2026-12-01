@@ -35,6 +35,11 @@ Despesa elegível para a pessoa `P` e o usuário `U`:
 Despesa por valor/porcentagem que `U` pode editar e onde `P` falta: listada
 desabilitada, não processada.
 
+Despesa igual com alguém que já saiu do grupo (`left_at`) na divisão: também
+desabilitada ("Caio já saiu do grupo. Edite a despesa para incluir."). Redividir
+daria saldo a quem saiu com saldo zero, e em grupo colaborativo essa pessoa nem vê
+mais o grupo. Decisão tomada na revisão de código.
+
 ## Rota
 
 | Método | Caminho | Nome | Acesso |

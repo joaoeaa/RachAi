@@ -1427,12 +1427,24 @@ def _includable(expenses, splits_by_expense, people):
     Recebe só as despesas que o usuário pode editar. Devolve
     ``{participant_id: {"eligible": [...], "blocked": [...]}}`` apenas para quem
     falta em alguma: ``eligible`` são as divididas igualmente (dá para incluir);
-    ``blocked``, as por valor ou porcentagem (só editando a despesa).
+    ``blocked``, as por valor ou porcentagem e as que têm alguém que já saiu do
+    grupo (redividir daria saldo a quem saiu zerado). Essas, só editando.
     """
     missing = {}
     for expense in expenses:
-        inside = {s.participant_id for s in splits_by_expense.get(expense.id, [])}
-        kind = "eligible" if expense.split_method == "EQUAL" else "blocked"
+        splits = splits_by_expense.get(expense.id, [])
+        inside = {s.participant_id for s in splits}
+        left = [s.participant.display_name for s in splits if s.participant.left_at is not None]
+        if expense.split_method == "UNEQUAL_PERCENTAGE":
+            expense.block_reason = "Dividida por porcentagem."
+        elif expense.split_method != "EQUAL":
+            expense.block_reason = "Dividida por valores."
+        elif left:
+            verb = "saiu" if len(left) == 1 else "saíram"
+            expense.block_reason = f"{_join_names(left)} já {verb} do grupo."
+        else:
+            expense.block_reason = ""
+        kind = "blocked" if expense.block_reason else "eligible"
         for person in people:
             if person.id not in inside:
                 missing.setdefault(person.id, {"eligible": [], "blocked": []})[kind].append(expense)
@@ -1490,7 +1502,7 @@ def _include_in_expenses(group, person, expense_ids, user):
         if not _can_edit_expense(group, expense, user):
             continue
         people = [s.participant for s in expense.splits.select_related("participant")]
-        if any(p.id == person.id for p in people):
+        if any(p.id == person.id or p.left_at is not None for p in people):
             continue
         people = sorted(people + [person], key=lambda p: p.id)
         splits, _ = _splits_equal(expense.amount, people)
