@@ -7,9 +7,9 @@ from .auth_views import login_guest
 from .templatetags.rachai import brl
 from .models import (
     Group, Participant, Expense, ExpenseAttachment, ExpensePayer, ExpenseSplit, Payment,
-    MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, create_guest_user, user_display_name,
+    MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, create_guest_user, user_display_name,
 )
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.contrib.auth.decorators import login_required
@@ -1072,6 +1072,10 @@ def _read_attachments(files, already_saved):
     if already_saved + len(files) > MAX_ATTACHMENTS:
         return None, f"Cada despesa aceita no máximo {MAX_ATTACHMENTS} imagens."
 
+    if sum(upload.size or 0 for upload in files) > MAX_UPLOAD_BYTES:
+        total_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+        return None, f"As imagens juntas passam de {total_mb} MB. Anexe menos de uma vez."
+
     limit_mb = MAX_ATTACHMENT_BYTES // (1024 * 1024)
     images = []
     for upload in files:
@@ -1208,6 +1212,12 @@ def _save_expense(group, data, expense=None):
 
         if data["remove_attachments"]:
             expense.attachments.filter(pk__in=data["remove_attachments"]).delete()
+        if data["attachments"]:
+            # Confere de novo com a despesa travada: outra aba pode ter anexado
+            # depois da validação do formulário.
+            Expense.objects.select_for_update().filter(pk=expense.pk).first()
+            if expense.attachments.count() + len(data["attachments"]) > MAX_ATTACHMENTS:
+                raise ValueError(f"cada despesa aceita no máximo {MAX_ATTACHMENTS} imagens.")
         # Um por vez: bulk_create mandaria até 6 MB de imagens numa query só.
         for image in data["attachments"]:
             ExpenseAttachment.objects.create(
@@ -1322,6 +1332,7 @@ def _expense_form_context(group, participants, request, expense=None):
         "initial": initial,
         "saved_attachments": saved_attachments,
         "max_attachments": MAX_ATTACHMENTS,
+        "max_upload_bytes": MAX_UPLOAD_BYTES,
     }
 
 
@@ -1347,7 +1358,7 @@ def add_expense(request, group_id):
         try:
             _save_expense(group, data)
         except Exception as e:
-            messages.error(request, f"Erro ao salvar: {e}")
+            _expense_form_error(request, f"Erro ao salvar: {e}")
             return render(request, "rachais/add_expense.html", _expense_form_context(group, participants, request))
 
         messages.success(request, "Despesa registrada com sucesso.")
@@ -1390,7 +1401,7 @@ def edit_expense(request, group_id, expense_id):
                 _save_expense(group, data, expense=expense)
                 removed = _prune_orphan_payments(group)
         except Exception as e:
-            messages.error(request, f"Erro ao salvar: {e}")
+            _expense_form_error(request, f"Erro ao salvar: {e}")
             return render(request, "rachais/add_expense.html", _expense_form_context(group, participants, request, expense))
 
         messages.success(request, "Despesa atualizada com sucesso.")
@@ -1403,7 +1414,8 @@ def edit_expense(request, group_id, expense_id):
 def _attachment_response(attachment):
     """Entrega a imagem sem cache compartilhado, sem adivinhar tipo e fora de buscador."""
     response = HttpResponse(bytes(attachment.content), content_type=attachment.content_type)
-    response["Cache-Control"] = "private, max-age=3600"
+    # Sem cache: quem sai do grupo ou perde o link não continua vendo pelo navegador.
+    response["Cache-Control"] = "private, no-store"
     response["X-Content-Type-Options"] = "nosniff"
     response["X-Robots-Tag"] = "noindex, nofollow"
     return response
@@ -1412,12 +1424,14 @@ def _attachment_response(attachment):
 @login_required
 def expense_attachment(request, group_id, expense_id, attachment_id):
     """Comprovante de uma despesa, para quem participa do grupo."""
-    group = get_object_or_404(_sidebar_groups_qs(request.user), pk=group_id)
+    # exists() descarta o prefetch dos participantes: aqui só importa a permissão.
+    if not _sidebar_groups_qs(request.user).filter(pk=group_id).exists():
+        raise Http404
     attachment = get_object_or_404(
         ExpenseAttachment,
         pk=attachment_id,
         expense_id=expense_id,
-        expense__group=group,
+        expense__group_id=group_id,
     )
     return _attachment_response(attachment)
 

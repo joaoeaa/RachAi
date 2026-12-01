@@ -1,4 +1,7 @@
 """Comprovantes (imagens) anexados às despesas."""
+from decimal import Decimal
+from types import SimpleNamespace
+
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
@@ -6,8 +9,8 @@ from django.test import SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from rachais.models import MAX_ATTACHMENT_BYTES, ExpenseAttachment, Group
-from rachais.views import _read_attachments
+from rachais.models import MAX_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES, ExpenseAttachment, Group
+from rachais.views import _read_attachments, _save_expense
 
 User = get_user_model()
 
@@ -138,6 +141,16 @@ class AttachmentValidationTests(SimpleTestCase):
         self.assertIsNone(error)
         self.assertEqual(len(images), 1)
 
+    def test_recusa_envio_que_passa_do_limite_da_hospedagem(self):
+        # cada uma cabe no limite por imagem, mas as três juntas não cabem num envio
+        each = JPEG + b'\x00' * (MAX_UPLOAD_BYTES // 3 + 1024)
+        self.assertLessEqual(len(each), MAX_ATTACHMENT_BYTES)
+
+        images, error = _read_attachments([_upload(each), _upload(each), _upload(each)], already_saved=0)
+
+        self.assertIsNone(images)
+        self.assertIn('juntas', error)
+
     def test_sem_arquivos_nao_e_erro(self):
         self.assertEqual(_read_attachments([], already_saved=3), ([], None))
 
@@ -237,6 +250,24 @@ class ExpenseAttachmentFormTests(AttachmentBase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(ExpenseAttachment.objects.filter(pk=foreign.pk).exists())
 
+    def test_salvar_confere_o_limite_de_novo_dentro_da_transacao(self):
+        # Simula duas abas: a validação viu 1 salva, mas outra aba já completou 3.
+        self._attach()
+        self._attach()
+        self._attach()
+        image = SimpleNamespace(content=JPEG, content_type='image/jpeg')
+        data = {
+            'description': 'Mercado', 'amount': Decimal('90.00'), 'payer': self.owner_p,
+            'payers': [], 'pay_method': 'EQUAL', 'split_method': 'EQUAL',
+            'splits': [(self.owner_p, Decimal('90.00'))],
+            'attachments': [image], 'remove_attachments': set(), 'uploaded_by': self.owner,
+        }
+
+        with self.assertRaisesMessage(ValueError, '3 imagens'):
+            _save_expense(self.group, data, expense=self.expense)
+
+        self.assertEqual(self.expense.attachments.count(), 3)
+
     def test_formulario_de_edicao_mostra_as_salvas(self):
         att = self._attach()
 
@@ -279,7 +310,8 @@ class AttachmentViewTests(AttachmentBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['Content-Type'], content_type)
         self.assertEqual(response.content, content)
-        self.assertIn('private', response['Cache-Control'])
+        # sem guardar no navegador: quem perde o acesso não continua vendo pelo cache
+        self.assertEqual(response['Cache-Control'], 'private, no-store')
         self.assertEqual(response['X-Content-Type-Options'], 'nosniff')
         self.assertIn('noindex', response['X-Robots-Tag'])
 

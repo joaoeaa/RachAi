@@ -87,7 +87,7 @@
 
   {% include "rachais/_share_box.html" with kind="split" title="Quem entra na divisão" count=included_count %}
 
-  <div class="field attach-field" data-attach data-attach-max="{{ max_attachments }}">
+  <div class="field attach-field" data-attach data-attach-max="{{ max_attachments }}" data-attach-total-max="{{ max_upload_bytes }}">
     <p class="label" id="attach-label">Comprovantes <span class="hint">opcional · até {{ max_attachments }} imagens</span></p>
     {% spaceless %}
     <ul class="attach-list" data-attach-list aria-labelledby="attach-label">
@@ -109,6 +109,7 @@
       <input class="sr-only" type="file" id="attachments" name="attachments" accept="image/jpeg,image/png,image/webp" multiple>
     </label>
     <span class="hint" data-attach-full hidden>Máximo de {{ max_attachments }} imagens.</span>
+    <span class="hint" data-attach-note role="status" hidden></span>
   </div>
 
   <div class="form-actions glass">

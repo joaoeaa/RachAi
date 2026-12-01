@@ -244,6 +244,9 @@ class ExpensePayer(models.Model):
 
 MAX_ATTACHMENTS = 3
 MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+# A Vercel recusa corpo de requisição acima de ~4,5 MB antes de chegar no Django;
+# as imagens de um mesmo envio, somadas, ficam abaixo disso.
+MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 
 
 class ExpenseAttachment(models.Model):

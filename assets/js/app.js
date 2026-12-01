@@ -233,15 +233,30 @@
     try { new DataTransfer(); } catch (e) { return; }
 
     var max = Number(field.dataset.attachMax) || 3;
+    var totalMax = Number(field.dataset.attachTotalMax) || Infinity;
     var list = field.querySelector("[data-attach-list]");
     var pick = field.querySelector("[data-attach-pick]");
     var full = field.querySelector("[data-attach-full]");
+    var note = field.querySelector("[data-attach-note]");
     var chosen = []; // { file, url, item }
-    var busy = Promise.resolve();
-    var pending = 0;
+    var busy = null; // compressão em andamento (Promise) ou null
+    var submitQueued = false;
 
     function keptSaved() {
       return field.querySelectorAll('input[name="remove_attachments"]:not(:checked)').length;
+    }
+
+    function chosenBytes() {
+      return chosen.reduce(function (sum, c) { return sum + c.file.size; }, 0);
+    }
+
+    function leftOut(n) {
+      return n === 1 ? "1 imagem ficou de fora" : n + " imagens ficaram de fora";
+    }
+
+    function say(text) {
+      note.textContent = text || "";
+      note.hidden = !text;
     }
 
     function syncInput() {
@@ -279,8 +294,9 @@
         URL.revokeObjectURL(entry.url);
         item.remove();
         syncInput();
+        say("");
         render();
-        pick.querySelector("input").focus();
+        input.focus();
       });
       item.appendChild(img);
       item.appendChild(remove);
@@ -293,33 +309,60 @@
       var room = max - keptSaved() - chosen.length;
       // O input agora só tem as recém-escolhidas; devolve a lista completa já.
       syncInput();
-      if (!picked.length || room <= 0) { render(); return; }
-      pending += 1;
+      say("");
+      if (!picked.length) { render(); return; }
+      var left = Math.max(0, picked.length - Math.max(0, room));
+      if (room <= 0) { say(leftOut(left) + ": o máximo é " + max + " imagens."); render(); return; }
+
+      // Enquanto reduz, não deixa escolher mais (nem pelo teclado).
+      input.disabled = true;
       field.classList.add("is-busy");
       busy = Promise.all(picked.slice(0, room).map(compressImage)).then(function (files) {
+        var tooBig = 0;
         files.forEach(function (file) {
+          if (chosenBytes() + file.size > totalMax) { tooBig += 1; return; }
           var entry = { file: file, url: URL.createObjectURL(file) };
           chosen.push(entry);
           addThumb(entry);
         });
         syncInput();
+        var notes = [];
+        if (left) notes.push(leftOut(left) + ": o máximo é " + max + " imagens");
+        if (tooBig) notes.push(leftOut(tooBig) + " por deixar o envio grande demais. Salve e anexe depois, editando a despesa");
+        say(notes.join(". ") + (notes.length ? "." : ""));
         render();
       }).finally(function () {
-        pending -= 1;
-        if (!pending) field.classList.remove("is-busy");
+        busy = null;
+        input.disabled = false;
+        field.classList.remove("is-busy");
       });
     });
 
     field.addEventListener("change", function (event) {
-      if (event.target.name === "remove_attachments") render();
+      var box = event.target;
+      if (box.name !== "remove_attachments") return;
+      // Desfazer a remoção não pode passar do limite (a vaga já foi usada por uma nova).
+      if (!box.checked && keptSaved() + chosen.length > max) {
+        box.checked = true;
+        say("Para manter esta imagem, tire antes uma das novas.");
+      } else {
+        say("");
+      }
+      render();
     });
 
-    // Se a pessoa salvar enquanto a imagem ainda está sendo reduzida, espera acabar.
+    // Se a pessoa salvar enquanto a imagem ainda está sendo reduzida, espera
+    // acabar e envia uma vez só, mesmo que o botão seja tocado de novo.
     form.addEventListener("submit", function (event) {
-      if (!pending) return;
+      if (!busy) return;
       event.preventDefault();
+      if (submitQueued) return;
+      submitQueued = true;
       var submitter = event.submitter;
-      busy.then(function () { form.requestSubmit(submitter); });
+      busy.then(function () {
+        submitQueued = false;
+        form.requestSubmit(submitter);
+      });
     });
 
     render();
