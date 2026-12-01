@@ -121,3 +121,106 @@ class IncluirPaginaTests(IncluirBase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.context['person'])
         self.assertContains(response, 'Não há despesas para incluir ninguém')
+
+
+class IncluirSalvarTests(IncluirBase):
+    def _post(self, pessoa, expenses, **kwargs):
+        return self.client.post(
+            self._url(),
+            {'pessoa': pessoa.id, 'expenses': [e if isinstance(e, (int, str)) else e.id for e in expenses]},
+            follow=True,
+            **kwargs,
+        )
+
+    def _messages(self, response):
+        return [str(m) for m in response.context['messages']]
+
+    def test_inclui_e_redivide_igualmente(self):
+        response = self._post(self.bia_p, [self.mercado, self.luz])
+
+        self.assertRedirects(response, reverse('rachais:group_detail', args=[self.group.id]))
+        tres = {self.dono_p.id: Decimal('30.00'), self.ana_p.id: Decimal('30.00'), self.bia_p.id: Decimal('30.00')}
+        self.assertEqual(self._shares(self.mercado), tres)
+        self.assertEqual(set(self._shares(self.luz).values()), {Decimal('20.00')})
+        self.assertEqual(len(self._shares(self.luz)), 3)
+        self.mercado.refresh_from_db()
+        self.luz.refresh_from_db()
+        self.assertEqual(self.mercado.paid_by, self.dono_p)
+        self.assertEqual(self.luz.paid_by, self.ana_p)
+        self.assertIn('Bia entrou em 2 despesas.', self._messages(response))
+
+    def test_centavos_fecham_o_total(self):
+        gas = self._add_expense('Gás', '100,00', self.dono_p, {
+            'split_select': '1', 'split_include': [self.dono_p.id, self.ana_p.id],
+        })
+        self._post(self.bia_p, [gas])
+
+        shares = self._shares(gas)
+        self.assertEqual(len(shares), 3)
+        self.assertEqual(sum(shares.values()), Decimal('100.00'))
+        self.assertEqual(shares[self.dono_p.id], Decimal('33.34'))
+
+    def test_so_a_marcada_muda_e_mensagem_no_singular(self):
+        response = self._post(self.bia_p, [self.mercado])
+
+        self.assertNotIn(self.bia_p.id, self._shares(self.luz))
+        self.assertIn('Bia entrou em 1 despesa.', self._messages(response))
+
+    def test_ignora_por_valores_ja_incluida_de_outro_grupo_e_lixo(self):
+        outro = Group.objects.create(name='Outro', creator=self.dono)
+        outro_dono = Participant.objects.create(group=outro, user=self.dono)
+        de_fora = outro.expenses.create(description='Fora', amount=Decimal('10'), paid_by=outro_dono)
+        de_fora.splits.create(participant=outro_dono, amount_owed=Decimal('10'))
+        aluguel_antes = self._shares(self.aluguel)
+
+        self._post(self.bia_p, [self.mercado])
+        mercado_antes = self._shares(self.mercado)
+        self._post(self.bia_p, [self.aluguel, self.mercado, de_fora, 'abc', self.luz])
+
+        self.assertEqual(self._shares(self.aluguel), aluguel_antes)
+        self.assertEqual(self._shares(self.mercado), mercado_antes)
+        self.assertEqual(self._shares(de_fora), {outro_dono.id: Decimal('10.00')})
+        self.assertIn(self.bia_p.id, self._shares(self.luz))
+
+    def test_participante_comum_nao_mexe_no_que_nao_pagou(self):
+        self.client.force_login(self.ana)
+        self._post(self.bia_p, [self.mercado, self.luz])
+
+        self.assertNotIn(self.bia_p.id, self._shares(self.mercado))
+        self.assertIn(self.bia_p.id, self._shares(self.luz))
+
+    def test_nada_valido_marcado_mostra_erro(self):
+        response = self._post(self.bia_p, [self.aluguel])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Marque pelo menos uma despesa.', self._messages(response))
+        self.assertNotIn(self.bia_p.id, self._shares(self.aluguel))
+        self.assertCountEqual([e.id for e in response.context['eligible']], [self.mercado.id, self.luz.id])
+
+    def test_pessoa_removida_recebe_404_no_post(self):
+        self.bia_p.left_at = timezone.now()
+        self.bia_p.save(update_fields=['left_at'])
+
+        response = self._post(self.bia_p, [self.mercado])
+
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn(self.bia_p.id, self._shares(self.mercado))
+
+    def test_acerto_sem_lastro_e_desfeito(self):
+        # Ana pagou 60 e deve 45 + 30 + 50: deve R$ 65 ao dono e quita.
+        self.client.force_login(self.ana)
+        self.client.post(reverse('rachais:pay_debt'), {
+            'group_id': self.group.id, 'payer_id': self.ana_p.id,
+            'receiver_id': self.dono_p.id, 'amount': '65.00',
+        })
+        self.assertEqual(self.group.payments.count(), 1)
+
+        # Com a Bia nas duas, a Ana passa a dever só R$ 40: o acerto de 65 perde o lastro.
+        self.client.force_login(self.dono)
+        response = self._post(self.bia_p, [self.mercado, self.luz])
+
+        self.assertEqual(self.group.payments.count(), 0)
+        self.assertIn(
+            '1 pagamento foi desfeito por ter ficado sem dívida correspondente.',
+            self._messages(response),
+        )

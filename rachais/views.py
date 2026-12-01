@@ -1462,6 +1462,34 @@ def _editable_expenses(group, user):
     return expenses, splits_by_expense
 
 
+def _include_in_expenses(group, person, expense_ids, user):
+    """
+    Coloca ``person`` nas despesas ``expense_ids`` do grupo, redividindo cada uma
+    em partes iguais. Confere tudo de novo com as despesas travadas e ignora o
+    que não vale (outro grupo, divisão por valor, já incluída, sem permissão).
+    Deve rodar dentro de uma transação. Devolve quantas despesas mudaram.
+    """
+    count = 0
+    locked = group.expenses.select_for_update().filter(
+        pk__in=expense_ids, split_method="EQUAL"
+    ).order_by("id")
+    for expense in locked:
+        if not _can_edit_expense(group, expense, user):
+            continue
+        people = [s.participant for s in expense.splits.select_related("participant")]
+        if any(p.id == person.id for p in people):
+            continue
+        people = sorted(people + [person], key=lambda p: p.id)
+        splits, _ = _splits_equal(expense.amount, people)
+        expense.splits.all().delete()
+        ExpenseSplit.objects.bulk_create([
+            ExpenseSplit(expense=expense, participant=participant, amount_owed=amount_owed)
+            for participant, amount_owed in splits
+        ])
+        count += 1
+    return count
+
+
 @login_required
 def include_in_expenses(request, group_id):
     """
@@ -1487,6 +1515,20 @@ def include_in_expenses(request, group_id):
             raise Http404("Participante não encontrado.")
     else:
         person = choices[0] if choices else None
+
+    if request.method == "POST":
+        if person is None:
+            raise Http404("Participante não encontrado.")
+        ids = {int(x) for x in request.POST.getlist("expenses") if x.isdigit()}
+        with transaction.atomic():
+            count = _include_in_expenses(group, person, ids, request.user)
+            removed = _prune_orphan_payments(group) if count else 0
+        if count:
+            plural = "despesa" if count == 1 else "despesas"
+            messages.success(request, f"{person.display_name} entrou em {count} {plural}.")
+            _warn_about_pruned_payments(request, removed)
+            return redirect("rachais:group_detail", group_id=group.id)
+        messages.error(request, "Marque pelo menos uma despesa.")
 
     found = missing.get(person.id, {}) if person else {}
     eligible = found.get("eligible", [])

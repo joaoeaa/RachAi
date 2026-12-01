@@ -54,8 +54,8 @@ Cada tarefa: teste que falha → código → `python manage.py test rachais.test
     outro grupo: ignorados;
   - Ana tenta incluir na "Mercado" (paga pelo dono): ignorada;
   - nada válido marcado: status 200, "Marque pelo menos uma despesa.", nada muda;
-  - acerto sem lastro: na base a Ana deve R$ 15 ao dono (−45 + 30) e quita;
-    incluir a Bia em "Mercado" e "Luz" deixa a Ana com R$ 10 a receber → o
+  - acerto sem lastro: na base a Ana deve R$ 65 ao dono (−45 + 30 − 50) e quita;
+    incluir a Bia em "Mercado" e "Luz" baixa a dívida dela para R$ 40 → o
     pagamento é desfeito e aparece a mensagem de `_warn_about_pruned_payments`.
 - View: no POST, `transaction.atomic()`, `group.expenses.select_for_update()
   .filter(pk__in=ids)`, recalcula elegibilidade com as divisões atuais, para cada
