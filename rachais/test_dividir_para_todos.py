@@ -242,3 +242,32 @@ class IncluirLinkTests(IncluirBase):
         self.client.post(self._url(), {'pessoa': self.bia_p.id, 'expenses': [self.luz.id]})
         self.client.force_login(self.ana)
         self.assertNotContains(self._page(), self._url())
+
+
+class IncluirRevisaoTests(IncluirBase):
+    """Regressões apontadas na revisão de código."""
+
+    def test_digito_unicode_no_post_nao_quebra(self):
+        response = self.client.post(self._url(), {'pessoa': self.bia_p.id, 'expenses': ['²', '٣']})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Marque pelo menos uma despesa.')
+
+    def test_select_mostra_a_pessoa_pedida_mesmo_sem_despesa_igual(self):
+        # Com a Bia nas duas iguais, ela só falta no Aluguel (por valores).
+        self.client.post(self._url(), {'pessoa': self.bia_p.id, 'expenses': [self.mercado.id, self.luz.id]})
+        caio = Participant.objects.create(group=self.group, user=self._user('caio', 'Caio'))
+
+        response = self.client.get(self._url(self.bia_p))
+
+        self.assertEqual(response.context['person'], self.bia_p)
+        self.assertContains(response, f'<option value="{self.bia_p.id}" selected>')
+        self.assertNotContains(response, f'<option value="{caio.id}" selected>')
+        self.assertEqual([e.id for e in response.context['blocked']], [self.aluguel.id])
+
+    def test_erro_no_post_mantem_o_que_foi_desmarcado(self):
+        response = self.client.post(self._url(), {'pessoa': self.bia_p.id, 'expenses': [self.aluguel.id]})
+
+        self.assertContains(response, 'Marque pelo menos uma despesa.')
+        self.assertNotContains(response, f'name="expenses" value="{self.mercado.id}" checked')
+        self.assertContains(response, f'name="expenses" value="{self.mercado.id}" aria-label')

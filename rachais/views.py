@@ -1478,6 +1478,10 @@ def _include_in_expenses(group, person, expense_ids, user):
     que não vale (outro grupo, divisão por valor, já incluída, sem permissão).
     Deve rodar dentro de uma transação. Devolve quantas despesas mudaram.
     """
+    # Trava a pessoa também: se ela foi removida em outra aba, não ganha dívida nova.
+    if not group.participants.select_for_update().filter(pk=person.pk, left_at__isnull=True).exists():
+        raise Http404("Participante não encontrado.")
+
     count = 0
     locked = group.expenses.select_for_update().filter(
         pk__in=expense_ids, split_method="EQUAL"
@@ -1524,11 +1528,17 @@ def include_in_expenses(request, group_id):
             raise Http404("Participante não encontrado.")
     else:
         person = choices[0] if choices else None
+    if person is not None and person not in choices:
+        # Pedida pelo link mas sem despesa igual: o select tem que mostrar ela.
+        choices = sorted(choices + [person], key=lambda p: p.id)
 
+    checked = None  # None = todas marcadas (primeira visita)
     if request.method == "POST":
         if person is None:
             raise Http404("Participante não encontrado.")
-        ids = {int(x) for x in request.POST.getlist("expenses") if x.isdigit()}
+        # isascii: "²".isdigit() é True, mas int("²") quebra.
+        ids = {int(x) for x in request.POST.getlist("expenses") if x.isascii() and x.isdigit()}
+        checked = ids
         with transaction.atomic():
             count = _include_in_expenses(group, person, ids, request.user)
             removed = _prune_orphan_payments(group) if count else 0
@@ -1544,6 +1554,7 @@ def include_in_expenses(request, group_id):
     blocked = found.get("blocked", [])
     for expense in eligible:
         expense.preview = _inclusion_preview(expense, splits_by_expense.get(expense.id, []), person)
+        expense.checked = checked is None or expense.id in checked
 
     return render(request, "rachais/include_in_expenses.html", {
         "group": group,

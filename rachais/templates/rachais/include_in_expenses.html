@@ -58,7 +58,7 @@
           {% for e in eligible %}
             <li class="include-row">
               <label class="split-check">
-                <input type="checkbox" name="expenses" value="{{ e.id }}" checked aria-label="Incluir {{ person.display_name }} em {{ e.description }}">
+                <input type="checkbox" name="expenses" value="{{ e.id }}"{% if e.checked %} checked{% endif %} aria-label="Incluir {{ person.display_name }} em {{ e.description }}">
                 <span class="split-check-box" aria-hidden="true">{% icon "check" 16 %}</span>
               </label>
               <div class="row-main">
