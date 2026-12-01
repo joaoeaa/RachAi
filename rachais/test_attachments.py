@@ -138,3 +138,213 @@ class AttachmentValidationTests(SimpleTestCase):
 
     def test_sem_arquivos_nao_e_erro(self):
         self.assertEqual(_read_attachments([], already_saved=3), ([], None))
+
+
+class ExpenseAttachmentFormTests(AttachmentBase):
+    """Anexar e remover comprovantes pelo formulário de despesa."""
+
+    def _add(self, **extra):
+        data = {
+            'description': 'Gasolina', 'amount': '200,00',
+            'paid_by': self.owner_p.id, 'split_method': 'EQUAL',
+        }
+        data.update(extra)
+        return self.client.post(reverse('rachais:add_expense', args=[self.group.id]), data)
+
+    def _edit(self, **extra):
+        data = {
+            'description': 'Mercado', 'amount': '90,00',
+            'paid_by': self.owner_p.id, 'split_method': 'EQUAL',
+        }
+        data.update(extra)
+        return self.client.post(
+            reverse('rachais:edit_expense', args=[self.group.id, self.expense.id]), data,
+        )
+
+    def test_formulario_envia_arquivos(self):
+        page = self.client.get(reverse('rachais:add_expense', args=[self.group.id])).content.decode()
+
+        self.assertIn('enctype="multipart/form-data"', page)
+        self.assertIn('name="attachments"', page)
+
+    def test_nova_despesa_com_duas_imagens(self):
+        response = self._add(attachments=[_upload(JPEG), _upload(PNG, 'b.png')])
+
+        self.assertEqual(response.status_code, 302)
+        expense = self.group.expenses.get(description='Gasolina')
+        saved = list(expense.attachments.all())
+        self.assertEqual([a.content_type for a in saved], ['image/jpeg', 'image/png'])
+        self.assertEqual([a.size for a in saved], [len(JPEG), len(PNG)])
+        self.assertEqual({a.uploaded_by for a in saved}, {self.owner})
+
+    def test_imagem_invalida_nao_salva_a_despesa(self):
+        response = self._add(attachments=[_upload(JPEG), _upload(b'texto', 'x.jpg')])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(self.group.expenses.filter(description='Gasolina').exists())
+        self.assertFalse(ExpenseAttachment.objects.exists())
+        page = response.content.decode()
+        self.assertIn('JPG, PNG ou WebP', page)
+        self.assertIn('Escolha as imagens de novo', page)
+
+    def test_erro_em_outro_campo_avisa_que_as_imagens_se_perderam(self):
+        response = self._add(description='', attachments=[_upload()])
+
+        self.assertIn('Escolha as imagens de novo', response.content.decode())
+
+    def test_edicao_nao_passa_de_tres(self):
+        self._attach()
+        self._attach()
+
+        response = self._edit(amount='120,00', attachments=[_upload(), _upload()])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.expense.attachments.count(), 2)
+        self.expense.refresh_from_db()
+        self.assertEqual(str(self.expense.amount), '90.00')
+
+    def test_edicao_remove_e_adiciona_na_mesma_vez(self):
+        keep = self._attach()
+        drop = self._attach()
+        self._attach()
+
+        response = self._edit(remove_attachments=[drop.id], attachments=[_upload(WEBP, 'c.webp')])
+
+        self.assertEqual(response.status_code, 302)
+        saved = list(self.expense.attachments.all())
+        self.assertEqual(len(saved), 3)
+        self.assertIn(keep, saved)
+        self.assertNotIn(drop, saved)
+        self.assertEqual(saved[-1].content_type, 'image/webp')
+
+    def test_edicao_sem_mexer_nos_anexos_mantem_todos(self):
+        self._attach()
+        self._attach()
+
+        self._edit(amount='100,00')
+
+        self.assertEqual(self.expense.attachments.count(), 2)
+
+    def test_remover_ignora_anexo_de_outra_despesa(self):
+        self._add()
+        other = self.group.expenses.get(description='Gasolina')
+        foreign = self._attach(expense=other)
+
+        response = self._edit(remove_attachments=[foreign.id, 'abc'])
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(ExpenseAttachment.objects.filter(pk=foreign.pk).exists())
+
+    def test_formulario_de_edicao_mostra_as_salvas(self):
+        att = self._attach()
+
+        page = self.client.get(
+            reverse('rachais:edit_expense', args=[self.group.id, self.expense.id])
+        ).content.decode()
+
+        self.assertIn(f'name="remove_attachments" value="{att.id}"', page)
+
+
+class AttachmentViewTests(AttachmentBase):
+    """Quem pode abrir um comprovante, por dentro do app e pelo link só para ver."""
+
+    def setUp(self):
+        super().setUp()
+        self.att = self._attach(content=PNG, content_type='image/png')
+
+    def _url(self, att=None, group=None, expense=None):
+        att = att or self.att
+        return reverse('rachais:expense_attachment', args=[
+            (group or self.group).id, (expense or att.expense).id, att.id,
+        ])
+
+    def _other_group(self, name='Outro'):
+        stranger = User.objects.create_user(
+            username=f'estranho-{name}', email=f'{name}@teste.com', password='senhaSuperF0rte',
+        )
+        self.client.force_login(stranger)
+        self.client.post(reverse('rachais:create_group'), {'name': name, 'mode': Group.MODE_MANAGED})
+        group = Group.objects.get(name=name)
+        payer = group.participants.get(user=stranger)
+        self.client.post(reverse('rachais:add_expense', args=[group.id]), {
+            'description': 'Lanche', 'amount': '10,00',
+            'paid_by': payer.id, 'split_method': 'EQUAL',
+        })
+        expense = group.expenses.get()
+        return stranger, group, expense
+
+    def _assert_image(self, response, content, content_type):
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], content_type)
+        self.assertEqual(response.content, content)
+        self.assertIn('private', response['Cache-Control'])
+        self.assertEqual(response['X-Content-Type-Options'], 'nosniff')
+        self.assertIn('noindex', response['X-Robots-Tag'])
+
+    def test_participante_abre_a_imagem(self):
+        self._assert_image(self.client.get(self._url()), PNG, 'image/png')
+
+    def test_sem_login_vai_para_o_login(self):
+        self.client.logout()
+
+        response = self.client.get(self._url())
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('login', response['Location'])
+
+    def test_usuario_de_outro_grupo_recebe_404(self):
+        self._other_group()  # deixa logado alguém que não está na Viagem
+
+        self.assertEqual(self.client.get(self._url()).status_code, 404)
+
+    def test_anexo_de_outra_despesa_na_url_recebe_404(self):
+        self.client.post(reverse('rachais:add_expense', args=[self.group.id]), {
+            'description': 'Pedágio', 'amount': '20,00',
+            'paid_by': self.owner_p.id, 'split_method': 'EQUAL',
+        })
+        other_expense = self.group.expenses.get(description='Pedágio')
+
+        response = self.client.get(self._url(expense=other_expense))
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_nao_da_para_abrir_anexo_alheio_pelo_proprio_grupo(self):
+        stranger, group, expense = self._other_group()
+        # o estranho tenta o anexo da Viagem usando o grupo e a despesa dele
+        response = self.client.get(self._url(group=group, expense=expense))
+
+        self.assertEqual(response.status_code, 404)
+
+    def _shared_url(self, att=None):
+        token = self.group.ensure_share_token()
+        return reverse('rachais:shared_attachment', args=[token, (att or self.att).id])
+
+    def test_link_so_para_ver_abre_sem_login(self):
+        url = self._shared_url()
+        self.client.logout()
+
+        self._assert_image(self.client.get(url), PNG, 'image/png')
+
+    def test_link_antigo_para_de_abrir(self):
+        url = self._shared_url()
+        self.group.regenerate_share_token()
+        self.client.logout()
+
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_link_nao_abre_anexo_de_outro_grupo(self):
+        token = self.group.ensure_share_token()
+        _, _, expense = self._other_group()
+        foreign = self._attach(expense=expense)
+        self.client.logout()
+
+        response = self.client.get(reverse('rachais:shared_attachment', args=[token, foreign.id]))
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_formulario_de_edicao_mostra_a_miniatura(self):
+        page = self.client.get(
+            reverse('rachais:edit_expense', args=[self.group.id, self.expense.id])
+        ).content.decode()
+
+        self.assertIn(f'src="{self._url()}"', page)

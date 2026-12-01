@@ -21,7 +21,7 @@
 {% endblock %}
 
 {% block content %}
-<form method="post" class="form-page expense-form" id="expense-form">
+<form method="post" class="form-page expense-form" id="expense-form" enctype="multipart/form-data">
   {% csrf_token %}
 
   <div class="form-head">
@@ -86,6 +86,26 @@
   </fieldset>
 
   {% include "rachais/_share_box.html" with kind="split" title="Quem entra na divisão" count=included_count %}
+
+  <div class="field attach-field" data-attach data-attach-max="{{ max_attachments }}">
+    <p class="label" id="attach-label">Comprovantes <span class="hint">opcional · até {{ max_attachments }} imagens</span></p>
+    <ul class="attach-list" data-attach-list aria-labelledby="attach-label">
+      {% for a in saved_attachments %}
+        <li class="attach-item" data-attach-saved>
+          <img src="{% url 'rachais:expense_attachment' group.id expense.id a.id %}" alt="Comprovante {{ forloop.counter }}" loading="lazy">
+          <label class="attach-remove">
+            <input type="checkbox" name="remove_attachments" value="{{ a.id }}"{% if a.marked %} checked{% endif %}>
+            <span>Remover</span>
+          </label>
+        </li>
+      {% endfor %}
+    </ul>
+    <label class="btn btn-secondary btn-sm attach-pick" data-attach-pick>
+      {% icon "plus" 18 %}Anexar imagem
+      <input class="sr-only" type="file" id="attachments" name="attachments" accept="image/jpeg,image/png,image/webp" multiple>
+    </label>
+    <span class="hint" data-attach-full hidden>Máximo de {{ max_attachments }} imagens.</span>
+  </div>
 
   <div class="form-actions glass">
     <a class="btn btn-secondary" href="{% url 'rachais:group_detail' group.id %}">Cancelar</a>

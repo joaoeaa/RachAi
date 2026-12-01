@@ -9,6 +9,7 @@ from .models import (
     Group, Participant, Expense, ExpenseAttachment, ExpensePayer, ExpenseSplit, Payment,
     MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, create_guest_user, user_display_name,
 )
+from django.http import HttpResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.contrib.auth.decorators import login_required
@@ -1079,13 +1080,42 @@ def _read_attachments(files, already_saved):
     return images, None
 
 
-def _parse_expense_form(request, group, participants):
+def _parse_expense_form(request, group, participants, expense=None):
     """
     Valida o formulário de despesa e já calcula a divisão.
 
     Devolve ``(dados, None)`` quando está tudo certo, ou ``(None, "mensagem")``
     com o primeiro problema encontrado.
     """
+    data, error = _parse_expense_fields(request, participants)
+    if error:
+        return None, error
+
+    # Só vale remover comprovante da própria despesa; ids estranhos são ignorados.
+    saved_ids = set(expense.attachments.values_list("id", flat=True)) if expense else set()
+    marked = set(request.POST.getlist("remove_attachments"))
+    remove_ids = {pk for pk in saved_ids if str(pk) in marked}
+
+    attachments, error = _read_attachments(
+        request.FILES.getlist("attachments"), len(saved_ids) - len(remove_ids),
+    )
+    if error:
+        return None, error
+
+    data["attachments"] = attachments
+    data["remove_attachments"] = remove_ids
+    data["uploaded_by"] = request.user
+    return data, None
+
+
+def _expense_form_error(request, error):
+    """Mensagem de erro do formulário; o navegador não guarda as imagens escolhidas."""
+    if request.FILES:
+        error += " Escolha as imagens de novo."
+    messages.error(request, error)
+
+
+def _parse_expense_fields(request, participants):
     data = request.POST
     description = (data.get("description") or "").strip()
     raw_amount = (data.get("amount") or "").strip()
@@ -1167,6 +1197,18 @@ def _save_expense(group, data, expense=None):
             ExpensePayer(expense=expense, participant=participant, amount_paid=amount_paid)
             for participant, amount_paid in data["payers"]
         ])
+
+        if data["remove_attachments"]:
+            expense.attachments.filter(pk__in=data["remove_attachments"]).delete()
+        # Um por vez: bulk_create mandaria até 6 MB de imagens numa query só.
+        for image in data["attachments"]:
+            ExpenseAttachment.objects.create(
+                expense=expense,
+                content=image.content,
+                content_type=image.content_type,
+                size=len(image.content),
+                uploaded_by=data["uploaded_by"],
+            )
 
     return expense
 
@@ -1256,6 +1298,13 @@ def _expense_form_context(group, participants, request, expense=None):
         participant.pay_value = _money_input(paid)
         participant.pay_perc = _perc_input(paid, total)
 
+    saved_attachments = []
+    if expense is not None:
+        marked = set(submitted.getlist("remove_attachments")) if submitted else set()
+        saved_attachments = list(expense.attachments.defer("content"))
+        for attachment in saved_attachments:
+            attachment.marked = str(attachment.id) in marked
+
     return {
         "group": group,
         "participants": participants,
@@ -1263,6 +1312,8 @@ def _expense_form_context(group, participants, request, expense=None):
         "paying_count": len(paying),
         "expense": expense,
         "initial": initial,
+        "saved_attachments": saved_attachments,
+        "max_attachments": MAX_ATTACHMENTS,
     }
 
 
@@ -1282,7 +1333,7 @@ def add_expense(request, group_id):
         data, error = _parse_expense_form(request, group, participants)
 
         if error:
-            messages.error(request, error)
+            _expense_form_error(request, error)
             return render(request, "rachais/add_expense.html", _expense_form_context(group, participants, request))
 
         try:
@@ -1320,10 +1371,10 @@ def edit_expense(request, group_id, expense_id):
     )
 
     if request.method == "POST":
-        data, error = _parse_expense_form(request, group, participants)
+        data, error = _parse_expense_form(request, group, participants, expense)
 
         if error:
-            messages.error(request, error)
+            _expense_form_error(request, error)
             return render(request, "rachais/add_expense.html", _expense_form_context(group, participants, request, expense))
 
         try:
@@ -1339,6 +1390,38 @@ def edit_expense(request, group_id, expense_id):
         return redirect("rachais:group_detail", group_id=group.id)
 
     return render(request, "rachais/add_expense.html", _expense_form_context(group, participants, request, expense))
+
+
+def _attachment_response(attachment):
+    """Entrega a imagem sem cache compartilhado, sem adivinhar tipo e fora de buscador."""
+    response = HttpResponse(bytes(attachment.content), content_type=attachment.content_type)
+    response["Cache-Control"] = "private, max-age=3600"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["X-Robots-Tag"] = "noindex, nofollow"
+    return response
+
+
+@login_required
+def expense_attachment(request, group_id, expense_id, attachment_id):
+    """Comprovante de uma despesa, para quem participa do grupo."""
+    group = get_object_or_404(_sidebar_groups_qs(request.user), pk=group_id)
+    attachment = get_object_or_404(
+        ExpenseAttachment,
+        pk=attachment_id,
+        expense_id=expense_id,
+        expense__group=group,
+    )
+    return _attachment_response(attachment)
+
+
+def shared_attachment(request, token, attachment_id):
+    """Comprovante aberto pelo link só para ver; só vale para despesas daquele grupo."""
+    attachment = get_object_or_404(
+        ExpenseAttachment,
+        pk=attachment_id,
+        expense__group__share_token=token,
+    )
+    return _attachment_response(attachment)
 
 
 @require_POST
