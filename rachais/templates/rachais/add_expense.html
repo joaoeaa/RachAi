@@ -89,17 +89,21 @@
 
   <div class="field attach-field" data-attach data-attach-max="{{ max_attachments }}">
     <p class="label" id="attach-label">Comprovantes <span class="hint">opcional · até {{ max_attachments }} imagens</span></p>
+    {% spaceless %}
     <ul class="attach-list" data-attach-list aria-labelledby="attach-label">
       {% for a in saved_attachments %}
         <li class="attach-item" data-attach-saved>
           <img src="{% url 'rachais:expense_attachment' group.id expense.id a.id %}" alt="Comprovante {{ forloop.counter }}" loading="lazy">
-          <label class="attach-remove">
-            <input type="checkbox" name="remove_attachments" value="{{ a.id }}"{% if a.marked %} checked{% endif %}>
-            <span>Remover</span>
+          <label class="attach-x" title="Remover ao salvar">
+            <input class="sr-only" type="checkbox" name="remove_attachments" value="{{ a.id }}"{% if a.marked %} checked{% endif %}>
+            <span class="sr-only">Remover comprovante {{ forloop.counter }} ao salvar</span>
+            <span class="attach-x-do">{% icon "x" 16 %}</span>
+            <span class="attach-x-undo">{% icon "undo" 16 %}</span>
           </label>
         </li>
       {% endfor %}
     </ul>
+    {% endspaceless %}
     <label class="btn btn-secondary btn-sm attach-pick" data-attach-pick>
       {% icon "plus" 18 %}Anexar imagem
       <input class="sr-only" type="file" id="attachments" name="attachments" accept="image/jpeg,image/png,image/webp" multiple>

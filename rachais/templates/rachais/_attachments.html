@@ -11,7 +11,7 @@
   <div class="dlg-head">
     <div class="row-main">
       <h2 class="dlg-title" id="attach-dialog-title-{{ e.id }}">{{ e.description }}</h2>
-      <p class="hint">{{ n }} comprovante{{ n|pluralize }}{% if n > 1 %} · deslize para ver os outros{% endif %}</p>
+      <p class="hint">{{ n }} comprovante{{ n|pluralize }}{% if n > 1 %} · deslize ou use as setas{% endif %}</p>
     </div>
     <button class="icon-btn" type="button" data-close-dialog aria-label="Fechar">{% icon "x" %}</button>
   </div>
@@ -24,5 +24,11 @@
       </li>
     {% endfor %}
   </ul>
+  {% if n > 1 %}
+    <div class="attach-nav">
+      <button class="icon-btn" type="button" data-attach-step="-1" aria-label="Comprovante anterior">{% icon "back" %}</button>
+      <button class="icon-btn" type="button" data-attach-step="1" aria-label="Próximo comprovante">{% icon "chevron" %}</button>
+    </div>
+  {% endif %}
 </dialog>
 {% endwith %}
