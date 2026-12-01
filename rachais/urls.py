@@ -21,6 +21,11 @@ urlpatterns = [
     path("ver/<str:token>/", views.shared_group, name="shared_group"),
     path("groups/<int:group_id>/share/regenerate/", views.regenerate_share, name="regenerate_share"),
     path("groups/<int:group_id>/expenses/add/", views.add_expense, name="add_expense"),
+    path(
+        "groups/<int:group_id>/incluir-nas-antigas/",
+        views.include_in_expenses,
+        name="include_in_expenses",
+    ),
     path("groups/<int:group_id>/expenses/<int:expense_id>/edit/", views.edit_expense, name="edit_expense"),
     path("groups/<int:group_id>/expenses/<int:expense_id>/delete/", views.delete_expense, name="delete_expense"),
     path(

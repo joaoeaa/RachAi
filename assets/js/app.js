@@ -187,6 +187,14 @@
     });
   }
 
+  // ---------- select que já envia o formulário (ex.: escolher a pessoa) ----------
+  // Sem JS fica o botão do lado; com JS ele some e a troca do select basta.
+  document.querySelectorAll("select[data-autosubmit]").forEach(function (select) {
+    var button = select.form && select.form.querySelector("[data-autosubmit-btn]");
+    if (button) button.hidden = true;
+    select.addEventListener("change", function () { select.form.submit(); });
+  });
+
   // ---------- formulário de despesa: contas ao vivo ----------
   var form = document.getElementById("expense-form");
   if (form) setupExpenseForm(form);

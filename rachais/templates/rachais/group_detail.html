@@ -193,7 +193,12 @@
     <section class="card card-pad expenses" aria-labelledby="expenses-title">
       <div class="section-head">
         <h2 class="sec-h" id="expenses-title">Despesas</h2>
-        <a class="btn btn-ghost btn-sm" href="{% url 'rachais:add_expense' group.id %}">{% icon "plus" 18 %}Adicionar</a>
+        <div class="section-actions">
+          {% if can_include_late %}
+            <a class="btn btn-ghost btn-sm" href="{% url 'rachais:include_in_expenses' group.id %}">{% icon "user-plus" 18 %}Incluir quem entrou depois</a>
+          {% endif %}
+          <a class="btn btn-ghost btn-sm" href="{% url 'rachais:add_expense' group.id %}">{% icon "plus" 18 %}Adicionar</a>
+        </div>
       </div>
       {% if expenses %}
         <ul class="list-box">

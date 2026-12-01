@@ -280,6 +280,14 @@ def group_detail(request, group_id):
     for e in expenses:
         setattr(e, "can_edit", _can_edit_expense(group, e, request.user))
 
+    # Link "Incluir quem entrou depois": só se alguém falta numa despesa igual
+    # que o usuário pode editar. Usa as divisões que o quadro já carregou.
+    splits_by_expense = defaultdict(list)
+    for split in all_splits:
+        splits_by_expense[split.expense_id].append(split)
+    missing = _includable([e for e in expenses if e.can_edit], splits_by_expense, participants)
+    can_include_late = any(found["eligible"] for found in missing.values())
+
     # Painel do dono: quem dá para remover agora e, se não der, por quê.
     for p in participants:
         p.removable = False
@@ -337,6 +345,7 @@ def group_detail(request, group_id):
             "my_share": my_share,
             "my_settled": my_balance == 0,
             "can_manage": is_manager,
+            "can_include_late": can_include_late,
             "invite_url": invite_url,
             "share_url": share_url,
         }
@@ -1409,6 +1418,163 @@ def edit_expense(request, group_id, expense_id):
         return redirect("rachais:group_detail", group_id=group.id)
 
     return render(request, "rachais/add_expense.html", _expense_form_context(group, participants, request, expense))
+
+
+def _includable(expenses, splits_by_expense, people):
+    """
+    Quem falta em quais despesas, para incluir quem entrou depois.
+
+    Recebe só as despesas que o usuário pode editar. Devolve
+    ``{participant_id: {"eligible": [...], "blocked": [...]}}`` apenas para quem
+    falta em alguma: ``eligible`` são as divididas igualmente (dá para incluir);
+    ``blocked``, as por valor ou porcentagem e as que têm alguém que já saiu do
+    grupo (redividir daria saldo a quem saiu zerado). Essas, só editando.
+    """
+    missing = {}
+    for expense in expenses:
+        splits = splits_by_expense.get(expense.id, [])
+        inside = {s.participant_id for s in splits}
+        left = [s.participant.display_name for s in splits if s.participant.left_at is not None]
+        if expense.split_method == "UNEQUAL_PERCENTAGE":
+            expense.block_reason = "Dividida por porcentagem."
+        elif expense.split_method != "EQUAL":
+            expense.block_reason = "Dividida por valores."
+        elif left:
+            verb = "saiu" if len(left) == 1 else "saíram"
+            expense.block_reason = f"{_join_names(left)} já {verb} do grupo."
+        else:
+            expense.block_reason = ""
+        kind = "blocked" if expense.block_reason else "eligible"
+        for person in people:
+            if person.id not in inside:
+                missing.setdefault(person.id, {"eligible": [], "blocked": []})[kind].append(expense)
+    return missing
+
+
+def _inclusion_preview(expense, splits, person):
+    """'Ana e Caio · R$ 45,00 cada → com Bia · R$ 30,00 cada'."""
+    after = brl((expense.amount / (len(splits) + 1)).quantize(Decimal("0.01")))
+    if not splits:
+        text = f"Ninguém na divisão → só {person.display_name} · {brl(expense.amount)}"
+    else:
+        names = _join_names(s.participant.display_name for s in splits)
+        before = brl((expense.amount / len(splits)).quantize(Decimal("0.01")))
+        each = " cada" if len(splits) > 1 else ""
+        text = f"{names} · {before}{each} → com {person.display_name} · {after} cada"
+    return text.replace("R$ ", "R$ ")
+
+
+def _editable_expenses(group, user):
+    """Despesas do grupo que o usuário pode editar, com as divisões de cada uma."""
+    expenses = list(group.expenses.select_related("paid_by"))
+
+    payers_by_expense = defaultdict(list)
+    for row in ExpensePayer.objects.filter(expense__in=expenses).select_related("participant"):
+        payers_by_expense[row.expense_id].append(row)
+    for expense in expenses:
+        expense.payer_list = payers_by_expense.get(expense.id, [])
+    expenses = [e for e in expenses if _can_edit_expense(group, e, user)]
+
+    splits_by_expense = defaultdict(list)
+    for split in ExpenseSplit.objects.filter(expense__in=expenses).select_related(
+        "participant__user"
+    ).order_by("id"):
+        splits_by_expense[split.expense_id].append(split)
+    return expenses, splits_by_expense
+
+
+def _include_in_expenses(group, person, expense_ids, user):
+    """
+    Coloca ``person`` nas despesas ``expense_ids`` do grupo, redividindo cada uma
+    em partes iguais. Confere tudo de novo com as despesas travadas e ignora o
+    que não vale (outro grupo, divisão por valor, já incluída, sem permissão).
+    Deve rodar dentro de uma transação. Devolve quantas despesas mudaram.
+    """
+    # Trava a pessoa também: se ela foi removida em outra aba, não ganha dívida nova.
+    if not group.participants.select_for_update().filter(pk=person.pk, left_at__isnull=True).exists():
+        raise Http404("Participante não encontrado.")
+
+    count = 0
+    locked = group.expenses.select_for_update().filter(
+        pk__in=expense_ids, split_method="EQUAL"
+    ).order_by("id")
+    for expense in locked:
+        if not _can_edit_expense(group, expense, user):
+            continue
+        people = [s.participant for s in expense.splits.select_related("participant")]
+        if any(p.id == person.id or p.left_at is not None for p in people):
+            continue
+        people = sorted(people + [person], key=lambda p: p.id)
+        splits, _ = _splits_equal(expense.amount, people)
+        expense.splits.all().delete()
+        ExpenseSplit.objects.bulk_create([
+            ExpenseSplit(expense=expense, participant=participant, amount_owed=amount_owed)
+            for participant, amount_owed in splits
+        ])
+        count += 1
+    return count
+
+
+@login_required
+def include_in_expenses(request, group_id):
+    """
+    Inclui quem entrou depois nas despesas antigas divididas igualmente.
+
+    A divisão é gravada na hora, então quem entra no grupo não entra no que já
+    foi lançado. Aqui se escolhe a pessoa e as despesas, e cada uma é
+    redividida em partes iguais com ela. Só vale para despesas que o usuário
+    pode editar.
+    """
+    group = get_object_or_404(_sidebar_groups_qs(request.user), pk=group_id)
+    people = list(
+        group.participants.filter(left_at__isnull=True).select_related("user").order_by("id")
+    )
+    expenses, splits_by_expense = _editable_expenses(group, request.user)
+    missing = _includable(expenses, splits_by_expense, people)
+    choices = [p for p in people if missing.get(p.id, {}).get("eligible")]
+
+    raw = (request.POST if request.method == "POST" else request.GET).get("pessoa")
+    if raw:
+        person = next((p for p in people if str(p.id) == raw), None)
+        if person is None:
+            raise Http404("Participante não encontrado.")
+    else:
+        person = choices[0] if choices else None
+    if person is not None and person not in choices:
+        # Pedida pelo link mas sem despesa igual: o select tem que mostrar ela.
+        choices = sorted(choices + [person], key=lambda p: p.id)
+
+    checked = None  # None = todas marcadas (primeira visita)
+    if request.method == "POST":
+        if person is None:
+            raise Http404("Participante não encontrado.")
+        # isascii: "²".isdigit() é True, mas int("²") quebra.
+        ids = {int(x) for x in request.POST.getlist("expenses") if x.isascii() and x.isdigit()}
+        checked = ids
+        with transaction.atomic():
+            count = _include_in_expenses(group, person, ids, request.user)
+            removed = _prune_orphan_payments(group) if count else 0
+        if count:
+            plural = "despesa" if count == 1 else "despesas"
+            messages.success(request, f"{person.display_name} entrou em {count} {plural}.")
+            _warn_about_pruned_payments(request, removed)
+            return redirect("rachais:group_detail", group_id=group.id)
+        messages.error(request, "Marque pelo menos uma despesa.")
+
+    found = missing.get(person.id, {}) if person else {}
+    eligible = found.get("eligible", [])
+    blocked = found.get("blocked", [])
+    for expense in eligible:
+        expense.preview = _inclusion_preview(expense, splits_by_expense.get(expense.id, []), person)
+        expense.checked = checked is None or expense.id in checked
+
+    return render(request, "rachais/include_in_expenses.html", {
+        "group": group,
+        "choices": choices,
+        "person": person,
+        "eligible": eligible,
+        "blocked": blocked,
+    })
 
 
 def _attachment_response(attachment):
