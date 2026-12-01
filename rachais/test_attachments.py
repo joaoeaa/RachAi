@@ -1,7 +1,9 @@
 """Comprovantes (imagens) anexados às despesas."""
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import SimpleTestCase, TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from rachais.models import MAX_ATTACHMENT_BYTES, ExpenseAttachment, Group
@@ -348,3 +350,49 @@ class AttachmentViewTests(AttachmentBase):
         ).content.decode()
 
         self.assertIn(f'src="{self._url()}"', page)
+
+
+class ExpenseListAttachmentTests(AttachmentBase):
+    """A lista de despesas avisa que há comprovante sem puxar as imagens do banco."""
+
+    def setUp(self):
+        super().setUp()
+        self.a1 = self._attach()
+        self.a2 = self._attach(content=PNG, content_type='image/png')
+
+    def test_grupo_mostra_quantidade_e_imagens_sob_demanda(self):
+        page = self.client.get(reverse('rachais:group_detail', args=[self.group.id])).content.decode()
+
+        self.assertIn('Ver 2 comprovantes de Mercado', page)
+        for att in (self.a1, self.a2):
+            url = reverse('rachais:expense_attachment', args=[self.group.id, self.expense.id, att.id])
+            # data-src: o navegador só busca a imagem quando o diálogo abre
+            self.assertIn(f'data-src="{url}"', page)
+            self.assertNotIn(f' src="{url}"', page)
+
+    def test_despesa_sem_comprovante_nao_mostra_o_botao(self):
+        self.expense.attachments.all().delete()
+
+        page = self.client.get(reverse('rachais:group_detail', args=[self.group.id])).content.decode()
+
+        self.assertNotIn('data-attach-open', page)
+
+    def test_link_so_para_ver_usa_a_rota_do_link(self):
+        token = self.group.ensure_share_token()
+        self.client.logout()
+
+        page = self.client.get(reverse('rachais:shared_group', args=[token])).content.decode()
+
+        self.assertIn('Ver 2 comprovantes de Mercado', page)
+        url = reverse('rachais:shared_attachment', args=[token, self.a1.id])
+        self.assertIn(f'data-src="{url}"', page)
+        self.assertNotIn('/expenses/', page.split('Ver 2 comprovantes')[1])
+
+    def test_pagina_do_grupo_nao_carrega_os_bytes(self):
+        with CaptureQueriesContext(connection) as ctx:
+            self.client.get(reverse('rachais:group_detail', args=[self.group.id]))
+
+        attachment_queries = [q['sql'] for q in ctx.captured_queries if 'expenseattachment' in q['sql']]
+        self.assertTrue(attachment_queries)
+        for sql in attachment_queries:
+            self.assertNotIn('"content"', sql)

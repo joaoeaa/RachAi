@@ -396,9 +396,17 @@ def _group_board(all_participants, balances, expenses):
     ).select_related('participant__user').order_by('id'):
         payers_by_expense[row.expense_id].append(row)
 
+    # Só id e tipo: os bytes das imagens ficam no banco até alguém abrir.
+    attachments_by_expense = defaultdict(list)
+    for attachment in ExpenseAttachment.objects.filter(
+        expense__in=expenses
+    ).only('id', 'expense_id', 'content_type').order_by('id'):
+        attachments_by_expense[attachment.expense_id].append(attachment)
+
     member_ids = {p.id for p in participants}
     for e in expenses:
         e.payer_list = payers_by_expense.get(e.id, [])
+        e.attachment_list = attachments_by_expense.get(e.id, [])
         e.payer_text = _payer_summary(e, e.payer_list)
         setattr(e, "split_text", _split_summary(e, splits_by_expense.get(e.id, []), member_ids))
 

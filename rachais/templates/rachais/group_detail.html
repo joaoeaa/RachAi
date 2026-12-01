@@ -207,6 +207,7 @@
               <span class="expense-amt num">{{ e.amount|brl }}</span>
               <div class="expense-foot">
                 <p class="expense-split">{{ e.split_text }}</p>
+                {% if e.attachment_list %}{% include "rachais/_attachments.html" %}{% endif %}
                 {% if e.can_edit %}
                   <div class="expense-actions">
                     <a class="icon-btn" href="{% url 'rachais:edit_expense' group.id e.id %}" aria-label="Editar {{ e.description }}">{% icon "edit" 18 %}</a>
