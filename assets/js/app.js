@@ -21,6 +21,24 @@
     }
   }
 
+  // ---------- comprovantes na lista de despesas ----------
+  // As imagens vêm em data-src: só são baixadas quando alguém abre o diálogo.
+  function openAttachments(dialog) {
+    if (!dialog) return;
+    dialog.querySelectorAll("img[data-src]").forEach(function (img) {
+      if (!img.getAttribute("src")) img.src = img.dataset.src;
+    });
+    openDialog(dialog);
+  }
+
+  function stepGallery(button) {
+    var dialog = button.closest("dialog");
+    var gallery = dialog && dialog.querySelector(".attach-gallery");
+    if (!gallery) return;
+    var step = Number(button.dataset.attachStep) || 1;
+    gallery.scrollBy({ left: step * gallery.clientWidth, behavior: reduceMotion ? "auto" : "smooth" });
+  }
+
   // ---------- copiar ----------
   function copyFrom(button) {
     var input = document.getElementById(button.dataset.copyTarget);
@@ -116,6 +134,8 @@
     var el;
     if ((el = t.closest("[data-copy-target]"))) { copyFrom(el); return; }
     if ((el = t.closest(".person-link"))) { openPerson(el); return; }
+    if ((el = t.closest("[data-attach-open]"))) { openAttachments(document.getElementById(el.dataset.attachOpen)); return; }
+    if ((el = t.closest("[data-attach-step]"))) { stepGallery(el); return; }
     if ((el = t.closest("[data-open-dialog]"))) { openDialog(document.getElementById(el.dataset.openDialog)); return; }
     if ((el = t.closest("[data-close-dialog]"))) { var dlg = el.closest("dialog"); if (dlg) dlg.close(); return; }
     if ((el = t.closest("[data-confirm-ok]"))) { var cd = el.closest("dialog"); if (cd) cd.close(); runConfirmed(); return; }
@@ -170,6 +190,183 @@
   // ---------- formulário de despesa: contas ao vivo ----------
   var form = document.getElementById("expense-form");
   if (form) setupExpenseForm(form);
+  if (form) setupAttachments(form);
+
+  // ---------- formulário de despesa: comprovantes ----------
+  // Reduz cada imagem no navegador (lado maior até 1600 px, JPEG) antes de enviar,
+  // para caber no limite da hospedagem. Sem DataTransfer (navegador antigo) o
+  // campo de arquivo funciona do jeito nativo e o servidor valida tudo.
+  var ATTACH_MAX_SIDE = 1600;
+  var ATTACH_QUALITY = 0.8;
+
+  function compressImage(file) {
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, ATTACH_MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+        var canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        var ctx = canvas.getContext("2d");
+        // PNG transparente vira fundo branco, não preto, no JPEG.
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        canvas.toBlob(function (blob) {
+          if (!blob || blob.size >= file.size) { resolve(file); return; }
+          var name = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+          resolve(new File([blob], name, { type: "image/jpeg", lastModified: Date.now() }));
+        }, "image/jpeg", ATTACH_QUALITY);
+      };
+      // Formato que o navegador não abre: segue o original e o servidor decide.
+      img.onerror = function () { URL.revokeObjectURL(url); resolve(file); };
+      img.src = url;
+    });
+  }
+
+  function setupAttachments(form) {
+    var field = form.querySelector("[data-attach]");
+    var input = form.querySelector("#attachments");
+    if (!field || !input) return;
+    try { new DataTransfer(); } catch (e) { return; }
+
+    var max = Number(field.dataset.attachMax) || 3;
+    var totalMax = Number(field.dataset.attachTotalMax) || Infinity;
+    var list = field.querySelector("[data-attach-list]");
+    var pick = field.querySelector("[data-attach-pick]");
+    var full = field.querySelector("[data-attach-full]");
+    var note = field.querySelector("[data-attach-note]");
+    var chosen = []; // { file, url, item }
+    var busy = null; // compressão em andamento (Promise) ou null
+    var submitQueued = false;
+
+    function keptSaved() {
+      return field.querySelectorAll('input[name="remove_attachments"]:not(:checked)').length;
+    }
+
+    function chosenBytes() {
+      return chosen.reduce(function (sum, c) { return sum + c.file.size; }, 0);
+    }
+
+    function leftOut(n) {
+      return n === 1 ? "1 imagem ficou de fora" : n + " imagens ficaram de fora";
+    }
+
+    function say(text) {
+      note.textContent = text || "";
+      note.hidden = !text;
+    }
+
+    function syncInput() {
+      var dt = new DataTransfer();
+      chosen.forEach(function (c) { dt.items.add(c.file); });
+      input.files = dt.files;
+    }
+
+    function render() {
+      var isFull = keptSaved() + chosen.length >= max;
+      pick.hidden = isFull;
+      full.hidden = !isFull;
+      field.querySelectorAll("[data-attach-saved]").forEach(function (item) {
+        item.classList.toggle("is-removed", item.querySelector("input").checked);
+      });
+    }
+
+    function addThumb(entry) {
+      var item = document.createElement("li");
+      item.className = "attach-item is-new";
+      var img = document.createElement("img");
+      img.src = entry.url;
+      img.alt = "Nova imagem";
+      var remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "attach-x";
+      remove.setAttribute("aria-label", "Tirar " + entry.file.name);
+      var mark = document.createElement("span");
+      mark.className = "attach-x-do";
+      mark.setAttribute("aria-hidden", "true");
+      mark.textContent = "×";
+      remove.appendChild(mark);
+      remove.addEventListener("click", function () {
+        chosen = chosen.filter(function (c) { return c !== entry; });
+        URL.revokeObjectURL(entry.url);
+        item.remove();
+        syncInput();
+        say("");
+        render();
+        input.focus();
+      });
+      item.appendChild(img);
+      item.appendChild(remove);
+      list.appendChild(item);
+      entry.item = item;
+    }
+
+    input.addEventListener("change", function () {
+      var picked = Array.prototype.slice.call(input.files || []);
+      var room = max - keptSaved() - chosen.length;
+      // O input agora só tem as recém-escolhidas; devolve a lista completa já.
+      syncInput();
+      say("");
+      if (!picked.length) { render(); return; }
+      var left = Math.max(0, picked.length - Math.max(0, room));
+      if (room <= 0) { say(leftOut(left) + ": o máximo é " + max + " imagens."); render(); return; }
+
+      // Enquanto reduz, não deixa escolher mais (nem pelo teclado).
+      input.disabled = true;
+      field.classList.add("is-busy");
+      busy = Promise.all(picked.slice(0, room).map(compressImage)).then(function (files) {
+        var tooBig = 0;
+        files.forEach(function (file) {
+          if (chosenBytes() + file.size > totalMax) { tooBig += 1; return; }
+          var entry = { file: file, url: URL.createObjectURL(file) };
+          chosen.push(entry);
+          addThumb(entry);
+        });
+        syncInput();
+        var notes = [];
+        if (left) notes.push(leftOut(left) + ": o máximo é " + max + " imagens");
+        if (tooBig) notes.push(leftOut(tooBig) + " por deixar o envio grande demais. Salve e anexe depois, editando a despesa");
+        say(notes.join(". ") + (notes.length ? "." : ""));
+        render();
+      }).finally(function () {
+        busy = null;
+        input.disabled = false;
+        field.classList.remove("is-busy");
+      });
+    });
+
+    field.addEventListener("change", function (event) {
+      var box = event.target;
+      if (box.name !== "remove_attachments") return;
+      // Desfazer a remoção não pode passar do limite (a vaga já foi usada por uma nova).
+      if (!box.checked && keptSaved() + chosen.length > max) {
+        box.checked = true;
+        say("Para manter esta imagem, tire antes uma das novas.");
+      } else {
+        say("");
+      }
+      render();
+    });
+
+    // Se a pessoa salvar enquanto a imagem ainda está sendo reduzida, espera
+    // acabar e envia uma vez só, mesmo que o botão seja tocado de novo.
+    form.addEventListener("submit", function (event) {
+      if (!busy) return;
+      event.preventDefault();
+      if (submitQueued) return;
+      submitQueued = true;
+      var submitter = event.submitter;
+      busy.then(function () {
+        submitQueued = false;
+        form.requestSubmit(submitter);
+      });
+    });
+
+    render();
+  }
 
   function setupExpenseForm(form) {
     var amountInput = form.querySelector("#amount");

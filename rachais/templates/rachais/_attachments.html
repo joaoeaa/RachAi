@@ -1,0 +1,34 @@
+{% load rachai %}
+{# Botão de clipe de uma despesa com comprovantes + o diálogo com as imagens. #}
+{# As imagens vão em data-src: o app.js só as busca quando o diálogo abre.   #}
+{# Com share_token (link só para ver) usa a rota pública do link.            #}
+{% with n=e.attachment_list|length %}
+<button class="attach-chip" type="button" data-attach-open="attach-dialog-{{ e.id }}"
+        aria-label="Ver {{ n }} comprovante{{ n|pluralize }} de {{ e.description }}">
+  {% icon "paperclip" 16 %}<span class="num">{{ n }}</span>
+</button>
+<dialog class="dlg attach-dialog" id="attach-dialog-{{ e.id }}" aria-labelledby="attach-dialog-title-{{ e.id }}">
+  <div class="dlg-head">
+    <div class="row-main">
+      <h2 class="dlg-title" id="attach-dialog-title-{{ e.id }}">{{ e.description }}</h2>
+      <p class="hint">{{ n }} comprovante{{ n|pluralize }}{% if n > 1 %} · deslize ou use as setas{% endif %}</p>
+    </div>
+    <button class="icon-btn" type="button" data-close-dialog aria-label="Fechar">{% icon "x" %}</button>
+  </div>
+  <ul class="attach-gallery">
+    {% for a in e.attachment_list %}
+      {% if share_token %}{% url 'rachais:shared_attachment' share_token a.id as src %}{% else %}{% url 'rachais:expense_attachment' e.group_id e.id a.id as src %}{% endif %}
+      <li class="attach-slide">
+        <img data-src="{{ src }}" alt="Comprovante {{ forloop.counter }} de {{ n }}">
+        <a class="btn btn-ghost btn-sm" href="{{ src }}" target="_blank" rel="noopener">Abrir em tamanho real</a>
+      </li>
+    {% endfor %}
+  </ul>
+  {% if n > 1 %}
+    <div class="attach-nav">
+      <button class="icon-btn" type="button" data-attach-step="-1" aria-label="Comprovante anterior">{% icon "back" %}</button>
+      <button class="icon-btn" type="button" data-attach-step="1" aria-label="Próximo comprovante">{% icon "chevron" %}</button>
+    </div>
+  {% endif %}
+</dialog>
+{% endwith %}

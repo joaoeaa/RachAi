@@ -23,6 +23,12 @@ urlpatterns = [
     path("groups/<int:group_id>/expenses/add/", views.add_expense, name="add_expense"),
     path("groups/<int:group_id>/expenses/<int:expense_id>/edit/", views.edit_expense, name="edit_expense"),
     path("groups/<int:group_id>/expenses/<int:expense_id>/delete/", views.delete_expense, name="delete_expense"),
+    path(
+        "groups/<int:group_id>/expenses/<int:expense_id>/anexos/<int:attachment_id>/",
+        views.expense_attachment,
+        name="expense_attachment",
+    ),
+    path("ver/<str:token>/anexos/<int:attachment_id>/", views.shared_attachment, name="shared_attachment"),
     path("debts/pay/", views.pay_debt, name="pay_debt"),
     path("groups/<int:group_id>/payments/<int:payment_id>/undo/", views.undo_payment, name="undo_payment"),
 ]

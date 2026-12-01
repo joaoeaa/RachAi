@@ -70,7 +70,10 @@
                       <p class="row-meta">{{ e.payer_text }} · {{ e.created_at|date:"d/m/Y" }}</p>
                     </div>
                     <span class="expense-amt num">{{ e.amount|brl }}</span>
-                    <div class="expense-foot"><p class="expense-split">{{ e.split_text }}</p></div>
+                    <div class="expense-foot">
+                      <p class="expense-split">{{ e.split_text }}</p>
+                      {% if e.attachment_list %}{% include "rachais/_attachments.html" with share_token=group.share_token %}{% endif %}
+                    </div>
                   </li>
                 {% endfor %}
               </ul>
