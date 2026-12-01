@@ -13,9 +13,11 @@ App Django para rachar despesas em grupo. Complementa o `~/.claude/CLAUDE.md` gl
 - Migração nova precisa rodar no banco do Neon no deploy; o `vercel.json` não faz isso.
 
 ## Testes
+- Use o Python do `.venv` (`.venv/Scripts/python.exe manage.py ...`): o Python
+  global não tem as dependências (falha com `No module named 'whitenoise'`).
 - `python manage.py test rachais` inclui E2E com Selenium (precisa do chromedriver).
   Para só os de unidade/integração, rode as classes `TestCase` de `rachais/tests.py`
-  mais `rachais.test_*`. A suíte leva ~3 min: rode em segundo plano.
+  mais `rachais.test_*`. Leva de 4 a 8 min: rode em segundo plano.
 - Feature nova ganha arquivo próprio `rachais/test_<feature>.py`, seguindo o setup
   de `rachais/tests.py` (`create_user` + `force_login` + posts nas rotas reais).
 - Bytes de imagem nos testes: só o cabeçalho (`b"\xff\xd8\xff..."`); o servidor não
@@ -23,7 +25,12 @@ App Django para rachar despesas em grupo. Complementa o `~/.claude/CLAUDE.md` gl
 
 ## Regras do domínio
 - A divisão é gravada na hora em `ExpenseSplit`: quem entra no grupo depois **não**
-  entra nas despesas antigas (há uma feature planejada para "dividir para todos").
+  entra nas despesas antigas. Para incluir depois, há a tela `incluir-nas-antigas/`
+  (`include_in_expenses`), só para despesas divididas igualmente. Não há data de
+  entrada (`joined_at`) no `Participant`.
+- Redividir despesa que tem na divisão alguém que já saiu (`left_at`) devolve saldo
+  a quem saiu zerado (e em grupo colaborativo a pessoa nem vê mais o grupo). Em
+  ação em lote, bloquear essas despesas; a edição de uma despesa aceita isso.
 - Permissões: `_sidebar_groups_qs(user)` = quem pode ver o grupo (participante ativo
   ou criador); `_can_manage` = criador; `_can_edit_expense` = criador ou quem pagou.
   Reaproveite esses helpers em rota nova.
@@ -41,5 +48,11 @@ App Django para rachar despesas em grupo. Complementa o `~/.claude/CLAUDE.md` gl
 
 ## Verificação local
 - `python manage.py runserver` e login em `/accounts/login/` (não `/login/`).
+- O login autentica pelo e-mail como `username`: usuário criado no shell para teste
+  precisa de `username` igual ao e-mail.
+- Antes de criar dados de teste, copie o `db.sqlite3` para fora do projeto e
+  restaure ao terminar.
+- Com `runserver --noreload` os templates ficam em cache: reinicie o servidor depois
+  de editar um template.
 - O Playwright MCP só lê arquivos dentro do projeto e grava em `.playwright-mcp/`,
   que não está no `.gitignore`: não commitar e apagar ao terminar.
