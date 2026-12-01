@@ -1,0 +1,100 @@
+{% extends "rachais/app_base.html" %}
+{% load rachai %}
+
+{% block title %}Incluir quem entrou depois · {{ group.name }} · RachAi{% endblock %}
+{% block page_class %}page-narrow{% endblock %}
+
+{% block mobile_header %}
+  <header class="m-top glass">
+    <div class="m-top-row">
+      <a class="icon-btn" href="{% url 'rachais:group_detail' group.id %}" aria-label="Cancelar e voltar ao grupo">{% icon "x" %}</a>
+      <div class="m-top-title">
+        <p class="m-top-name">Incluir quem entrou depois</p>
+        <p>{{ group.name }}</p>
+      </div>
+    </div>
+  </header>
+{% endblock %}
+
+{% block fab %}
+  <a class="nav-fab" href="{% url 'rachais:group_detail' group.id %}" aria-label="Voltar ao grupo">{% icon "back" 26 %}</a>
+{% endblock %}
+
+{% block content %}
+<div class="form-page include-page">
+  <div class="form-head">
+    <div>
+      <h1>Incluir quem entrou depois</h1>
+      <p>A divisão é feita na hora em que a despesa é lançada. Aqui você coloca quem chegou depois nas despesas antigas divididas igualmente.</p>
+    </div>
+  </div>
+
+  {% if not choices and not blocked %}
+    <p class="empty-mini">{% icon "check-circle" %}Não há despesas para incluir ninguém: todo mundo já está nas despesas que você pode editar.</p>
+  {% else %}
+    {% if choices %}
+      <form method="get" class="field include-who">
+        <label class="label" for="pessoa">Quem entrou depois?</label>
+        <div class="inline-row">
+          <div class="with-icon" style="flex: 1">
+            <select class="input" id="pessoa" name="pessoa" style="padding-left: 14px" data-autosubmit>
+              {% for p in choices %}
+                <option value="{{ p.id }}"{% if p.id == person.id %} selected{% endif %}>{{ p.display_name }}</option>
+              {% endfor %}
+            </select>
+            {% icon "chevron-down" 20 "ic-end" %}
+          </div>
+          <button class="btn btn-secondary" type="submit" style="min-height: 48px" data-autosubmit-btn>Ver despesas</button>
+        </div>
+      </form>
+    {% endif %}
+
+    {% if eligible %}
+      <form method="post" class="include-form">
+        {% csrf_token %}
+        <input type="hidden" name="pessoa" value="{{ person.id }}">
+        <p class="label" id="include-list-label">Despesas sem {{ person.display_name }}</p>
+        <ul class="list-box include-list" aria-labelledby="include-list-label">
+          {% for e in eligible %}
+            <li class="include-row">
+              <label class="split-check">
+                <input type="checkbox" name="expenses" value="{{ e.id }}" checked aria-label="Incluir {{ person.display_name }} em {{ e.description }}">
+                <span class="split-check-box" aria-hidden="true">{% icon "check" 16 %}</span>
+              </label>
+              <div class="row-main">
+                <p class="row-title">{{ e.description }}</p>
+                <p class="row-meta">{{ e.created_at|date:"d/m/Y" }} · {{ e.preview }}</p>
+              </div>
+              <span class="expense-amt num">{{ e.amount|brl }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+
+        <p class="notice notice-warn">{% icon "alert" 20 %}<span>Quem já estava nessas despesas passa a dever menos. Acertos já registrados podem ser desfeitos se ficarem sem dívida.</span></p>
+
+        <div class="form-actions glass">
+          <a class="btn btn-secondary" href="{% url 'rachais:group_detail' group.id %}">Cancelar</a>
+          <button class="btn btn-primary" type="submit">Incluir nas despesas marcadas</button>
+        </div>
+      </form>
+    {% endif %}
+
+    {% if blocked %}
+      <div class="field">
+        <p class="label" id="blocked-label">Divididas de outro jeito</p>
+        <ul class="list-box include-list" aria-labelledby="blocked-label">
+          {% for e in blocked %}
+            <li class="include-row is-off">
+              <div class="row-main">
+                <p class="row-title">{{ e.description }}</p>
+                <p class="row-meta">{{ e.created_at|date:"d/m/Y" }} · Dividida por {% if e.split_method == 'UNEQUAL_PERCENTAGE' %}porcentagem{% else %}valores{% endif %}. Edite a despesa para incluir.</p>
+              </div>
+              <a class="icon-btn" href="{% url 'rachais:edit_expense' group.id e.id %}" aria-label="Editar {{ e.description }}">{% icon "edit" 18 %}</a>
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

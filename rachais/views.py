@@ -1411,6 +1411,98 @@ def edit_expense(request, group_id, expense_id):
     return render(request, "rachais/add_expense.html", _expense_form_context(group, participants, request, expense))
 
 
+def _includable(expenses, splits_by_expense, people):
+    """
+    Quem falta em quais despesas, para incluir quem entrou depois.
+
+    Recebe só as despesas que o usuário pode editar. Devolve
+    ``{participant_id: {"eligible": [...], "blocked": [...]}}`` apenas para quem
+    falta em alguma: ``eligible`` são as divididas igualmente (dá para incluir);
+    ``blocked``, as por valor ou porcentagem (só editando a despesa).
+    """
+    missing = {}
+    for expense in expenses:
+        inside = {s.participant_id for s in splits_by_expense.get(expense.id, [])}
+        kind = "eligible" if expense.split_method == "EQUAL" else "blocked"
+        for person in people:
+            if person.id not in inside:
+                missing.setdefault(person.id, {"eligible": [], "blocked": []})[kind].append(expense)
+    return missing
+
+
+def _inclusion_preview(expense, splits, person):
+    """'Ana e Caio · R$ 45,00 cada → com Bia · R$ 30,00 cada'."""
+    after = brl((expense.amount / (len(splits) + 1)).quantize(Decimal("0.01")))
+    if not splits:
+        text = f"Ninguém na divisão → só {person.display_name} · {brl(expense.amount)}"
+    else:
+        names = _join_names(s.participant.display_name for s in splits)
+        before = brl((expense.amount / len(splits)).quantize(Decimal("0.01")))
+        each = " cada" if len(splits) > 1 else ""
+        text = f"{names} · {before}{each} → com {person.display_name} · {after} cada"
+    return text.replace("R$ ", "R$ ")
+
+
+def _editable_expenses(group, user):
+    """Despesas do grupo que o usuário pode editar, com as divisões de cada uma."""
+    expenses = list(group.expenses.select_related("paid_by"))
+
+    payers_by_expense = defaultdict(list)
+    for row in ExpensePayer.objects.filter(expense__in=expenses).select_related("participant"):
+        payers_by_expense[row.expense_id].append(row)
+    for expense in expenses:
+        expense.payer_list = payers_by_expense.get(expense.id, [])
+    expenses = [e for e in expenses if _can_edit_expense(group, e, user)]
+
+    splits_by_expense = defaultdict(list)
+    for split in ExpenseSplit.objects.filter(expense__in=expenses).select_related(
+        "participant__user"
+    ).order_by("id"):
+        splits_by_expense[split.expense_id].append(split)
+    return expenses, splits_by_expense
+
+
+@login_required
+def include_in_expenses(request, group_id):
+    """
+    Inclui quem entrou depois nas despesas antigas divididas igualmente.
+
+    A divisão é gravada na hora, então quem entra no grupo não entra no que já
+    foi lançado. Aqui se escolhe a pessoa e as despesas, e cada uma é
+    redividida em partes iguais com ela. Só vale para despesas que o usuário
+    pode editar.
+    """
+    group = get_object_or_404(_sidebar_groups_qs(request.user), pk=group_id)
+    people = list(
+        group.participants.filter(left_at__isnull=True).select_related("user").order_by("id")
+    )
+    expenses, splits_by_expense = _editable_expenses(group, request.user)
+    missing = _includable(expenses, splits_by_expense, people)
+    choices = [p for p in people if missing.get(p.id, {}).get("eligible")]
+
+    raw = (request.POST if request.method == "POST" else request.GET).get("pessoa")
+    if raw:
+        person = next((p for p in people if str(p.id) == raw), None)
+        if person is None:
+            raise Http404("Participante não encontrado.")
+    else:
+        person = choices[0] if choices else None
+
+    found = missing.get(person.id, {}) if person else {}
+    eligible = found.get("eligible", [])
+    blocked = found.get("blocked", [])
+    for expense in eligible:
+        expense.preview = _inclusion_preview(expense, splits_by_expense.get(expense.id, []), person)
+
+    return render(request, "rachais/include_in_expenses.html", {
+        "group": group,
+        "choices": choices,
+        "person": person,
+        "eligible": eligible,
+        "blocked": blocked,
+    })
+
+
 def _attachment_response(attachment):
     """Entrega a imagem sem cache compartilhado, sem adivinhar tipo e fora de buscador."""
     response = HttpResponse(bytes(attachment.content), content_type=attachment.content_type)
