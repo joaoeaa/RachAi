@@ -695,6 +695,16 @@ legend { padding: 0; margin-bottom: 8px; }
 .split-check-box { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; border: 2px solid var(--line-strong); background: var(--surface); color: transparent; transition: background-color .15s, border-color .15s, color .15s; }
 .split-check input:checked + .split-check-box { background: var(--primary); border-color: var(--primary); color: #fff; }
 .split-check input:focus-visible + .split-check-box { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* Incluir quem entrou depois: a linha inteira marca/desmarca a despesa. */
+.include-form { display: flex; flex-direction: column; gap: 14px; }
+.include-row { position: relative; display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+.include-row + .include-row { border-top: 1px solid var(--line); }
+.include-row .split-check { display: flex; }
+.include-row .row-meta { overflow-wrap: anywhere; }
+.include-row:has(.split-check input:not(:checked)) > :not(.split-check) { opacity: .45; }
+.include-row.is-off .row-title { color: var(--muted); }
+.include-row .icon-btn { position: relative; z-index: 2; }
 .expense-form:has(#sm-EQUAL:checked) .split-area :is(.split-check, .split-pick-head),
 .expense-form:has(#pm-EQUAL:checked) .pay-area :is(.split-check, .split-pick-head) { display: flex; }
 .expense-form:has(#sm-EQUAL:checked) .split-area .split-row:has(.split-check input:not(:checked)) > :not(.split-check),
