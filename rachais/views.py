@@ -6,8 +6,8 @@ from django.db import transaction
 from .auth_views import login_guest
 from .templatetags.rachai import brl
 from .models import (
-    Group, Participant, Expense, ExpensePayer, ExpenseSplit, Payment,
-    create_guest_user, user_display_name,
+    Group, Participant, Expense, ExpenseAttachment, ExpensePayer, ExpenseSplit, Payment,
+    MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, create_guest_user, user_display_name,
 )
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
@@ -1039,6 +1039,44 @@ def _read_shares(data, amount, participants, fields, method, *, paying=False):
             "das porcentagens pagas" if paying else "das porcentagens",
         )
     return None, "Método de divisão inválido."
+
+
+def _sniff_image_type(head):
+    """Tipo da imagem pelos primeiros bytes; ``None`` se não for JPEG, PNG nem WebP."""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _read_attachments(files, already_saved):
+    """
+    Lê e confere os comprovantes enviados. Devolve ``(imagens, None)`` ou
+    ``(None, "mensagem")``. O tipo vem do conteúdo, nunca do nome do arquivo.
+    """
+    if not files:
+        return [], None
+
+    if already_saved + len(files) > MAX_ATTACHMENTS:
+        return None, f"Cada despesa aceita no máximo {MAX_ATTACHMENTS} imagens."
+
+    limit_mb = MAX_ATTACHMENT_BYTES // (1024 * 1024)
+    images = []
+    for upload in files:
+        if not upload.size:
+            return None, f"A imagem “{upload.name}” está vazia."
+        if upload.size > MAX_ATTACHMENT_BYTES:
+            return None, f"A imagem “{upload.name}” passa de {limit_mb} MB."
+        content = upload.read()
+        content_type = _sniff_image_type(content[:12])
+        if content_type is None:
+            return None, f"“{upload.name}” não é uma imagem JPG, PNG ou WebP."
+        images.append(SimpleNamespace(content=content, content_type=content_type))
+
+    return images, None
 
 
 def _parse_expense_form(request, group, participants):
