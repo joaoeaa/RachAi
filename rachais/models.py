@@ -242,6 +242,39 @@ class ExpensePayer(models.Model):
         return f"{self.participant.display_name} pagou R$ {self.amount_paid} de {self.expense.description}"
 
 
+MAX_ATTACHMENTS = 3
+MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+
+
+class ExpenseAttachment(models.Model):
+    """
+    Comprovante (print do extrato, compra aprovada) anexado a uma despesa.
+
+    Os bytes ficam no banco: a Vercel não guarda arquivos enviados. Listagens
+    devem usar ``.defer("content")``; a imagem só sai do banco na rota dela.
+    """
+    expense = models.ForeignKey(Expense, on_delete=models.CASCADE, related_name='attachments')
+    content = models.BinaryField()
+    content_type = models.CharField(max_length=20)
+    size = models.PositiveIntegerField()
+    uploaded_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='expense_attachments',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+        verbose_name = "Comprovante"
+        verbose_name_plural = "Comprovantes"
+
+    def __str__(self):
+        return f"Comprovante {self.id} de {self.expense.description}"
+
+
 class Payment(models.Model):
     group = models.ForeignKey(Group, on_delete=models.CASCADE, related_name="payments")
     payer = models.ForeignKey(Participant, on_delete=models.CASCADE, related_name="payments_made")
