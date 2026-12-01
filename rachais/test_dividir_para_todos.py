@@ -224,3 +224,21 @@ class IncluirSalvarTests(IncluirBase):
             '1 pagamento foi desfeito por ter ficado sem dívida correspondente.',
             self._messages(response),
         )
+
+
+class IncluirLinkTests(IncluirBase):
+    def _page(self):
+        return self.client.get(reverse('rachais:group_detail', args=[self.group.id]))
+
+    def test_link_aparece_quando_ha_despesa_para_incluir(self):
+        self.assertContains(self._page(), self._url())
+
+    def test_link_some_quando_todos_ja_estao_nas_despesas_iguais(self):
+        self.client.post(self._url(), {'pessoa': self.bia_p.id, 'expenses': [self.mercado.id, self.luz.id]})
+        # O Aluguel (por valores) continua sem a Bia, mas não conta para o link.
+        self.assertNotContains(self._page(), self._url())
+
+    def test_link_some_quando_so_falta_em_despesas_que_nao_pode_editar(self):
+        self.client.post(self._url(), {'pessoa': self.bia_p.id, 'expenses': [self.luz.id]})
+        self.client.force_login(self.ana)
+        self.assertNotContains(self._page(), self._url())

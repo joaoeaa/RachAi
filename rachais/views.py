@@ -280,6 +280,14 @@ def group_detail(request, group_id):
     for e in expenses:
         setattr(e, "can_edit", _can_edit_expense(group, e, request.user))
 
+    # Link "Incluir quem entrou depois": só se alguém falta numa despesa igual
+    # que o usuário pode editar. Usa as divisões que o quadro já carregou.
+    splits_by_expense = defaultdict(list)
+    for split in all_splits:
+        splits_by_expense[split.expense_id].append(split)
+    missing = _includable([e for e in expenses if e.can_edit], splits_by_expense, participants)
+    can_include_late = any(found["eligible"] for found in missing.values())
+
     # Painel do dono: quem dá para remover agora e, se não der, por quê.
     for p in participants:
         p.removable = False
@@ -337,6 +345,7 @@ def group_detail(request, group_id):
             "my_share": my_share,
             "my_settled": my_balance == 0,
             "can_manage": is_manager,
+            "can_include_late": can_include_late,
             "invite_url": invite_url,
             "share_url": share_url,
         }
