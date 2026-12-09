@@ -91,7 +91,7 @@
                     <span class="tile tile-sm t-pos" style="width: 36px; height: 36px; border-radius: 11px">{% icon "check" 18 %}</span>
                     <div class="row-main">
                       <p class="row-title" style="font-size: 14px">{{ payment.payer.display_name }} pagou {{ payment.receiver.display_name }}</p>
-                      <p class="row-meta num">{{ payment.amount|brl }} · {{ payment.created_at|date:"d/m/Y" }}</p>
+                      <p class="row-meta num">{{ payment.amount|brl }} · {{ payment.paid_at|date:"d/m/Y" }}</p>
                     </div>
                   </li>
                 {% endfor %}

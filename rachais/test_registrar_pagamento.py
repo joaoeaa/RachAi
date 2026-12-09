@@ -95,6 +95,31 @@ class RegistrarPagamentoTests(PagamentoBase):
 
         self.assertEqual(Payment.objects.get().amount, Decimal('1000.50'))
 
+    def test_ponto_sozinho_vale_como_separador_decimal(self):
+        # Teclado numérico do celular costuma ter só o ponto: 10.50 não pode virar 1050.
+        for raw, esperado in [('10.50', Decimal('10.50')), ('60.5', Decimal('60.50'))]:
+            with self.subTest(valor=raw):
+                Payment.objects.all().delete()
+
+                self._post(self.lara, self.dono_p, raw)
+
+                self.assertEqual(Payment.objects.get().amount, esperado)
+
+    def test_ponto_de_milhar_continua_valendo(self):
+        self._add_expense('Carro', '1.200,00', self.dono_p, {self.lara: '1.200,00'})
+
+        self._post(self.lara, self.dono_p, '1.000')
+
+        self.assertEqual(Payment.objects.get().amount, Decimal('1000.00'))
+
+    def test_saldo_de_um_centavo_conta_como_em_dia(self):
+        self._post(self.lara, self.dono_p, '149,99')
+
+        response = self._post(self.lara, self.dono_p, '0,01')
+
+        self.assertIn('Lara não deve nada no momento.', self._errors(response))
+        self.assertEqual(Payment.objects.count(), 1)
+
     def test_aceita_pagamento_para_quem_nao_e_o_par_sugerido(self):
         self._post(self.lara, self.bia_p, '100,00')
 
@@ -144,7 +169,7 @@ class RegistrarPagamentoTests(PagamentoBase):
         self.assertFalse(Payment.objects.exists())
 
     def test_recusa_valores_invalidos(self):
-        for raw in ['', 'abc', '0', '-5,00', '10,999', 'NaN', 'Infinity']:
+        for raw in ['', 'abc', '0', '-5,00', '10,999', 'NaN', 'Infinity', '1e2', '1e30', '9' * 30, '1,2,3']:
             with self.subTest(valor=raw):
                 response = self._post(self.lara, self.dono_p, raw)
 
@@ -284,3 +309,28 @@ class PaginaPagamentoTests(PagamentoBase):
 
         self.assertContains(response, dia.strftime('%d/%m/%Y'))
         self.assertContains(response, 'Pix do almoço')
+
+    def test_quitadas_ordena_pela_data_do_pagamento(self):
+        hoje = timezone.localdate()
+        self._post(self.lara, self.dono_p, '10,00', note='Pago hoje')
+        self._post(
+            self.lara, self.dono_p, '10,00',
+            paid_at=(hoje - timedelta(days=30)).isoformat(), note='Pago mês passado',
+        )
+
+        response = self.client.get(reverse('rachais:group_detail', args=[self.group.id]))
+
+        content = response.content.decode()
+        self.assertLess(content.index('Pago hoje'), content.index('Pago mês passado'))
+
+    def test_link_so_para_ver_mostra_a_data_do_pagamento(self):
+        self.group.share_token = 'codigo-de-teste'
+        self.group.save()
+        dia = timezone.localdate() - timedelta(days=10)
+        self._post(self.lara, self.dono_p, '60,00', paid_at=dia.isoformat(), note='Nota privada')
+        self.client.logout()
+
+        response = self.client.get(reverse('rachais:shared_group', args=['codigo-de-teste']))
+
+        self.assertContains(response, dia.strftime('%d/%m/%Y'))
+        self.assertNotContains(response, 'Nota privada')

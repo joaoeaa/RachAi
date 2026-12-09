@@ -1,4 +1,5 @@
 import datetime
+import re
 from decimal import Decimal, InvalidOperation
 import decimal
 from collections import defaultdict
@@ -223,7 +224,7 @@ def _my_debts_snapshot(user):
         "pending_to_pay": pending_to_pay,
         "pending_to_receive": pending_to_receive,
         "managed_pending": managed_pending,
-        "paid": sorted(paid, key=lambda p: p.created_at, reverse=True),
+        "paid": sorted(paid, key=lambda p: (p.paid_at, p.created_at), reverse=True),
         "balances_by_group": balances_by_group,
         "participants_by_group": participants_by_group,
         "groups": sidebar_groups,
@@ -443,7 +444,9 @@ def shared_group(request, token):
     expenses = list(group.expenses.select_related("paid_by__user"))
     all_participants = list(group.participants.select_related("user__profile").order_by("id"))
     board = _group_board(all_participants, _calculate_balances(group), expenses)
-    payments = list(group.payments.select_related("payer__user", "receiver__user"))
+    payments = list(
+        group.payments.select_related("payer__user", "receiver__user").order_by("-paid_at", "-created_at")
+    )
 
     response = render(request, "rachais/shared_group.html", {
         "group": group,
@@ -1760,6 +1763,26 @@ def undo_payment(request, group_id, payment_id):
 
 
 PAYMENT_NOTE_MAX_LENGTH = Payment._meta.get_field("note").max_length
+# Até 8 dígitos inteiros: cabe no max_digits=10 do Payment.amount e barra
+# expoente ("1e30"), sinal, NaN e Infinity antes do Decimal.
+PAYMENT_AMOUNT_RE = re.compile(r"^\d{1,8}(\.\d+)?$")
+THOUSANDS_ONLY_RE = re.compile(r"^\d{1,3}(\.\d{3})+$")
+
+
+def _payment_amount_text(raw):
+    """
+    Valor digitado em formato que o Decimal entende.
+
+    Com vírgula, o ponto é milhar ("1.234,56"). Sem vírgula, o ponto só é milhar
+    quando separa grupos de três ("1.000"); senão é a vírgula do teclado do
+    celular ("10.50"), que não pode virar 1050.
+    """
+    raw = raw.strip()
+    if "," in raw:
+        return raw.replace(".", "").replace(",", ".")
+    if THOUSANDS_ONLY_RE.match(raw):
+        return raw.replace(".", "")
+    return raw
 
 
 def _parse_payment_form(data, people, today):
@@ -1779,13 +1802,10 @@ def _parse_payment_form(data, people, today):
     if payer.id == receiver.id:
         return None, "Quem pagou e quem recebeu precisam ser pessoas diferentes."
 
-    norm = (data.get("amount") or "").strip().replace(".", "").replace(",", ".")
-    try:
-        amount = Decimal(norm)
-    except InvalidOperation:
+    norm = _payment_amount_text(data.get("amount") or "")
+    if not PAYMENT_AMOUNT_RE.match(norm):
         return None, "Informe um valor válido (ex.: 60,00)."
-    if not amount.is_finite():
-        return None, "Informe um valor válido (ex.: 60,00)."
+    amount = Decimal(norm)
     if amount <= 0:
         return None, "O valor do pagamento deve ser maior que zero."
     if amount != amount.quantize(Decimal("0.01")):
@@ -1818,9 +1838,10 @@ def _payment_limit_error(balances, payer, receiver, amount):
     tolerance = Decimal("0.01")
     debt = -balances.get(payer.id, Decimal("0"))
     credit = balances.get(receiver.id, Decimal("0"))
-    if debt < tolerance:
+    # Mesma régua de _calculate_settlements: até 1 centavo conta como em dia.
+    if debt <= tolerance:
         return f"{payer.display_name} não deve nada no momento."
-    if credit < tolerance:
+    if credit <= tolerance:
         return f"{receiver.display_name} não tem nada a receber no momento."
     limit = min(debt, credit).quantize(Decimal("0.01"))
     if amount > limit:
