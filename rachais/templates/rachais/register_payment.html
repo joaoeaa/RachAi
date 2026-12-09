@@ -1,0 +1,84 @@
+{% extends "rachais/app_base.html" %}
+{% load rachai %}
+
+{% block title %}Registrar pagamento · {{ group.name }} · RachAi{% endblock %}
+{% block page_class %}page-narrow{% endblock %}
+
+{% block mobile_header %}
+  <header class="m-top glass">
+    <div class="m-top-row">
+      <a class="icon-btn" href="{% url 'rachais:group_detail' group.id %}" aria-label="Cancelar e voltar ao grupo">{% icon "x" %}</a>
+      <div class="m-top-title">
+        <p class="m-top-name">Registrar pagamento</p>
+        <p>{{ group.name }}</p>
+      </div>
+    </div>
+  </header>
+{% endblock %}
+
+{% block fab %}
+  <a class="nav-fab" href="{% url 'rachais:group_detail' group.id %}" aria-label="Voltar ao grupo">{% icon "back" 26 %}</a>
+{% endblock %}
+
+{% block content %}
+<form method="post" class="form-page payment-form">
+  {% csrf_token %}
+
+  <div class="form-head">
+    <div>
+      <h1>Registrar pagamento</h1>
+      <p>Alguém já pagou tudo ou uma parte do que devia? Registre aqui e o saldo é atualizado. O valor não pode passar do que a pessoa deve.</p>
+    </div>
+  </div>
+
+  <div class="field">
+    <label class="label" for="payer">Quem pagou</label>
+    <div class="with-icon">
+      <select class="input" id="payer" name="payer" style="padding-left: 14px" required>
+        <option value="">Selecione</option>
+        {% for p in people %}
+          <option value="{{ p.id }}"{% if initial.payer == p.id|stringformat:"s" %} selected{% endif %}>{{ p.display_name }} · {{ p.balance_label }}</option>
+        {% endfor %}
+      </select>
+      {% icon "chevron-down" 20 "ic-end" %}
+    </div>
+  </div>
+
+  <div class="field">
+    <label class="label" for="receiver">Quem recebeu</label>
+    <div class="with-icon">
+      <select class="input" id="receiver" name="receiver" style="padding-left: 14px" required>
+        <option value="">Selecione</option>
+        {% for p in people %}
+          <option value="{{ p.id }}"{% if initial.receiver == p.id|stringformat:"s" %} selected{% endif %}>{{ p.display_name }} · {{ p.balance_label }}</option>
+        {% endfor %}
+      </select>
+      {% icon "chevron-down" 20 "ic-end" %}
+    </div>
+  </div>
+
+  <div class="amount-box">
+    <label class="label" for="amount">Valor pago</label>
+    <div class="amount-row">
+      <span aria-hidden="true">R$</span>
+      <input class="amount-input" id="amount" name="amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0,00" value="{{ initial.amount }}" aria-describedby="amount-hint" required>
+    </div>
+    <span class="hint" id="amount-hint">Use vírgula para os centavos</span>
+  </div>
+
+  <div class="field">
+    <label class="label" for="paid_at">Data do pagamento</label>
+    <input class="input" id="paid_at" name="paid_at" type="date" max="{{ today }}" value="{{ initial.paid_at }}" required>
+  </div>
+
+  <div class="field">
+    <label class="label" for="note">Observação <span class="hint">(opcional)</span></label>
+    <input class="input" id="note" name="note" type="text" maxlength="{{ note_max_length }}" placeholder="Ex.: Pix de março" value="{{ initial.note }}">
+  </div>
+
+  <div class="form-actions glass">
+    <a class="btn btn-secondary" href="{% url 'rachais:group_detail' group.id %}">Cancelar</a>
+    <button class="btn btn-primary" type="submit">Registrar pagamento</button>
+  </div>
+</form>
+{% endblock %}
