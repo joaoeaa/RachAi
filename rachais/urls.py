@@ -36,4 +36,5 @@ urlpatterns = [
     path("ver/<str:token>/anexos/<int:attachment_id>/", views.shared_attachment, name="shared_attachment"),
     path("debts/pay/", views.pay_debt, name="pay_debt"),
     path("groups/<int:group_id>/payments/<int:payment_id>/undo/", views.undo_payment, name="undo_payment"),
+    path("groups/<int:group_id>/pagamentos/novo/", views.register_payment, name="register_payment"),
 ]

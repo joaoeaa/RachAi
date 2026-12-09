@@ -1,3 +1,5 @@
+import datetime
+import re
 from decimal import Decimal, InvalidOperation
 import decimal
 from collections import defaultdict
@@ -222,7 +224,7 @@ def _my_debts_snapshot(user):
         "pending_to_pay": pending_to_pay,
         "pending_to_receive": pending_to_receive,
         "managed_pending": managed_pending,
-        "paid": sorted(paid, key=lambda p: p.created_at, reverse=True),
+        "paid": sorted(paid, key=lambda p: (p.paid_at, p.created_at), reverse=True),
         "balances_by_group": balances_by_group,
         "participants_by_group": participants_by_group,
         "groups": sidebar_groups,
@@ -442,7 +444,9 @@ def shared_group(request, token):
     expenses = list(group.expenses.select_related("paid_by__user"))
     all_participants = list(group.participants.select_related("user__profile").order_by("id"))
     board = _group_board(all_participants, _calculate_balances(group), expenses)
-    payments = list(group.payments.select_related("payer__user", "receiver__user"))
+    payments = list(
+        group.payments.select_related("payer__user", "receiver__user").order_by("-paid_at", "-created_at")
+    )
 
     response = render(request, "rachais/shared_group.html", {
         "group": group,
@@ -1722,11 +1726,11 @@ def _can_undo_payment(group, payment, user):
 
     O criador do grupo sempre pode — é ele quem registra os acertos de
     participantes avulsos, que não têm login para se corrigir. Fora isso,
-    desfaz quem pagou.
+    desfaz quem pagou ou quem registrou (ex.: quem recebeu e anotou o pagamento).
     """
     if _can_manage(group, user):
         return True
-    return payment.payer.user_id == user.id
+    return payment.payer.user_id == user.id or payment.created_by_id == user.id
 
 
 @require_POST
@@ -1756,3 +1760,175 @@ def undo_payment(request, group_id, payment_id):
     )
     _warn_about_pruned_payments(request, removed)
     return redirect("rachais:group_detail", group_id=group.id)
+
+
+PAYMENT_NOTE_MAX_LENGTH = Payment._meta.get_field("note").max_length
+# Até 8 dígitos inteiros: cabe no max_digits=10 do Payment.amount e barra
+# expoente ("1e30"), sinal, NaN e Infinity antes do Decimal.
+PAYMENT_AMOUNT_RE = re.compile(r"^\d{1,8}(\.\d+)?$")
+THOUSANDS_ONLY_RE = re.compile(r"^\d{1,3}(\.\d{3})+$")
+
+
+def _payment_amount_text(raw):
+    """
+    Valor digitado em formato que o Decimal entende.
+
+    Com vírgula, o ponto é milhar ("1.234,56"). Sem vírgula, o ponto só é milhar
+    quando separa grupos de três ("1.000"); senão é a vírgula do teclado do
+    celular ("10.50"), que não pode virar 1050.
+    """
+    raw = raw.strip()
+    if "," in raw:
+        return raw.replace(".", "").replace(",", ".")
+    if THOUSANDS_ONLY_RE.match(raw):
+        return raw.replace(".", "")
+    return raw
+
+
+def _parse_payment_form(data, people, today):
+    """
+    Lê o formulário de pagamento. Devolve ``(dados, erro)``.
+
+    Só aceita participantes ativos de `people`; a conferência do teto, que depende
+    dos saldos, fica em `_payment_limit_error`.
+    """
+    by_id = {str(p.id): p for p in people}
+    payer = by_id.get((data.get("payer") or "").strip())
+    receiver = by_id.get((data.get("receiver") or "").strip())
+    if payer is None:
+        return None, "Escolha quem pagou entre os participantes do grupo."
+    if receiver is None:
+        return None, "Escolha quem recebeu entre os participantes do grupo."
+    if payer.id == receiver.id:
+        return None, "Quem pagou e quem recebeu precisam ser pessoas diferentes."
+
+    norm = _payment_amount_text(data.get("amount") or "")
+    if not PAYMENT_AMOUNT_RE.match(norm):
+        return None, "Informe um valor válido (ex.: 60,00)."
+    amount = Decimal(norm)
+    if amount <= 0:
+        return None, "O valor do pagamento deve ser maior que zero."
+    if amount != amount.quantize(Decimal("0.01")):
+        return None, "Use no máximo dois dígitos para os centavos."
+
+    try:
+        day = datetime.date.fromisoformat((data.get("paid_at") or "").strip())
+    except ValueError:
+        return None, "Informe uma data válida."
+    if day > today:
+        return None, "A data do pagamento não pode ser no futuro."
+
+    note = " ".join((data.get("note") or "").split())
+    if len(note) > PAYMENT_NOTE_MAX_LENGTH:
+        return None, f"A observação deve ter no máximo {PAYMENT_NOTE_MAX_LENGTH} caracteres."
+
+    return SimpleNamespace(
+        payer=payer, receiver=receiver, amount=amount, day=day, note=note,
+    ), None
+
+
+def _payment_limit_error(balances, payer, receiver, amount):
+    """
+    Confere se o pagamento cabe nos saldos atuais.
+
+    O teto é o menor entre o que quem paga deve e o que quem recebe tem a receber:
+    um acerto só leva cada pessoa em direção ao zero, nunca para o outro lado —
+    a mesma regra de `_prune_orphan_payments`.
+    """
+    tolerance = Decimal("0.01")
+    debt = -balances.get(payer.id, Decimal("0"))
+    credit = balances.get(receiver.id, Decimal("0"))
+    # Mesma régua de _calculate_settlements: até 1 centavo conta como em dia.
+    if debt <= tolerance:
+        return f"{payer.display_name} não deve nada no momento."
+    if credit <= tolerance:
+        return f"{receiver.display_name} não tem nada a receber no momento."
+    limit = min(debt, credit).quantize(Decimal("0.01"))
+    if amount > limit:
+        return f"O máximo para esse pagamento é {brl(limit)}."
+    return None
+
+
+def _payment_moment(day, today):
+    """Data escolhida vira momento: hoje é agora; outro dia, meio-dia (sem virar a data no fuso)."""
+    if day == today:
+        return timezone.now()
+    return timezone.make_aware(datetime.datetime.combine(day, datetime.time(12)))
+
+
+def _balance_label(balance):
+    if balance < Decimal("-0.01"):
+        return f"deve {brl(-balance)}"
+    if balance > Decimal("0.01"):
+        return f"recebe {brl(balance)}"
+    return "em dia"
+
+
+@login_required
+def register_payment(request, group_id):
+    """
+    Registra um pagamento de qualquer valor entre dois participantes.
+
+    Serve para o que já foi pago fora do app, inclusive em parte ("Lara deve 150
+    ao João, mas já pagou 60"). O criador registra entre quaisquer dois; os demais,
+    só pagamentos em que pagaram ou receberam. O valor nunca passa do que quem paga
+    deve nem do que quem recebe tem a receber.
+    """
+    group = get_object_or_404(_sidebar_groups_qs(request.user), pk=group_id)
+    is_manager = _can_manage(group, request.user)
+    me = _my_participant(group, request.user)
+    people = list(
+        group.participants.filter(left_at__isnull=True).select_related("user").order_by("id")
+    )
+    today = timezone.localdate()
+
+    initial = {
+        "payer": str(me.id) if me and not is_manager else "",
+        "receiver": "",
+        "amount": "",
+        "paid_at": today.isoformat(),
+        "note": "",
+    }
+
+    if request.method == "POST":
+        initial = {key: (request.POST.get(key) or "").strip() for key in initial}
+        data, error = _parse_payment_form(request.POST, people, today)
+        if not error and not is_manager and me not in (data.payer, data.receiver):
+            error = "Você só pode registrar pagamentos em que você pagou ou recebeu."
+        if not error:
+            with transaction.atomic():
+                # Trava o grupo: dois registros ao mesmo tempo não estouram o teto.
+                Group.objects.select_for_update().only("id").get(pk=group.pk)
+                error = _payment_limit_error(
+                    _calculate_balances(group), data.payer, data.receiver, data.amount
+                )
+                if not error:
+                    Payment.objects.create(
+                        group=group,
+                        payer=data.payer,
+                        receiver=data.receiver,
+                        amount=data.amount,
+                        created_by=request.user,
+                        note=data.note,
+                        paid_at=_payment_moment(data.day, today),
+                    )
+        if not error:
+            messages.success(
+                request,
+                f"Pagamento de {brl(data.amount)} de {data.payer.display_name} "
+                f"para {data.receiver.display_name} registrado.",
+            )
+            return redirect("rachais:group_detail", group_id=group.id)
+        messages.error(request, error)
+
+    balances = _calculate_balances(group)
+    for person in people:
+        person.balance_label = _balance_label(balances.get(person.id, Decimal("0")))
+
+    return render(request, "rachais/register_payment.html", {
+        "group": group,
+        "people": people,
+        "initial": initial,
+        "today": today.isoformat(),
+        "note_max_length": PAYMENT_NOTE_MAX_LENGTH,
+    })

@@ -87,6 +87,7 @@
     <section class="card card-pad debts" aria-labelledby="debts-title">
       <div class="section-head">
         <h2 class="sec-h" id="debts-title">Minhas dívidas</h2>
+        <a class="btn btn-ghost btn-sm" href="{% url 'rachais:register_payment' group.id %}">{% icon "plus" 18 %}Registrar pagamento</a>
         <div class="tabs" role="group" aria-label="Situação das dívidas">
           <input type="radio" id="tab-pendentes" name="debts-tab" class="tab-radio" checked>
           <label for="tab-pendentes" class="tab">Pendentes · {{ pending_count }}</label>
@@ -170,7 +171,7 @@
                     {% elif payment.receiver.user_id == user.id %}{{ payment.payer.display_name }} pagou você
                     {% else %}{{ payment.payer.display_name }} pagou {{ payment.receiver.display_name }}{% endif %}
                   </p>
-                  <p class="row-meta num">{{ payment.amount|brl }} · {{ payment.created_at|date:"d/m/Y" }}</p>
+                  <p class="row-meta num">{{ payment.amount|brl }} · {{ payment.paid_at|date:"d/m/Y" }}{% if payment.note %} · {{ payment.note }}{% endif %}</p>
                 </div>
                 {% if payment.can_undo %}
                   <form method="post" action="{% url 'rachais:undo_payment' payment.group_id payment.id %}"
